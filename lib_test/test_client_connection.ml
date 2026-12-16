@@ -1765,6 +1765,55 @@ let test_chunked_last_coding () =
     (Buffer.contents data, !eof);
   reader_ready ~msg:"the connection is kept" t
 
+let test_http_1_0_transfer_encoding () =
+  (* From RFC9112§6.1: "A server or client that receives an HTTP/1.0 message
+     containing a Transfer-Encoding header field MUST treat the message as if
+     the framing is faulty, even if a Content-Length is present, and close the
+     connection after processing the message." *)
+  let request' = Request.create `GET "/" in
+  let t = create () in
+  let data = Buffer.create 16
+  and eof = ref false in
+  let response_handler _response body =
+    let rec read () =
+      Body.Reader.schedule_read
+        body
+        ~on_eof:(fun () -> eof := true)
+        ~on_read:(fun bs ~off ~len ->
+          Buffer.add_string data (Bigstringaf.substring bs ~off ~len);
+          read ())
+    in
+    read ()
+  in
+  let body =
+    request
+      t
+      request'
+      ~flush_headers_immediately:true
+      ~response_handler
+      ~error_handler:no_error_handler
+  in
+  Body.Writer.close body;
+  write_request t request';
+  writer_yielded t;
+  read_string
+    t
+    "HTTP/1.0 200 OK\r\n\
+     Connection: keep-alive\r\n\
+     Transfer-Encoding: chunked\r\n\
+     \r\n\
+     2\r\n\
+     ok\r\n\
+     0\r\n\
+     \r\n";
+  Alcotest.(check (pair string bool))
+    "the chunks' data, then the end"
+    ("ok", true)
+    (Buffer.contents data, !eof);
+  reader_closed t;
+  writer_closed t;
+  connection_is_shutdown t
+
 let test_304_not_modified () =
   let error_handler_called = ref false in
   let request' = Request.create `GET "/" in
@@ -2301,6 +2350,9 @@ let tests =
   ; "a response without a request", `Quick, test_unsolicited_response
   ; "a status code not of three digits", `Quick, test_short_status_code
   ; "chunked as the last of a list", `Quick, test_chunked_last_coding
+  ; ( "HTTP/1.0 with Transfer-Encoding closes the connection"
+    , `Quick
+    , test_http_1_0_transfer_encoding )
   ; "304 Not Modified with Content-Length", `Quick, test_304_not_modified
   ; ( "body for a request with no payload starts out closed"
     , `Quick

@@ -15,6 +15,8 @@ Unreleased
   frame a message as chunked when chunked is the last coding, as in
   `Transfer-Encoding: gzip, chunked`; only a last field line of exactly
   `chunked` counted before.
+- httpun: close the connection after an HTTP/1.0 message with
+  Transfer-Encoding, even with `Connection: keep-alive`.
 
 0.2.0 2024-09-04
 --------------

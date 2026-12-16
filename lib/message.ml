@@ -37,10 +37,19 @@ let persistent_connection ?(proxy = false) version headers =
   let _ = proxy in
   (* XXX(seliopou): use proxy argument in the case of HTTP/1.0 as per
      https://tools.ietf.org/html/rfc7230#section-6.3 *)
-  match Headers.get headers "connection" with
-  | Some "close" -> false
-  | Some "keep-alive" -> Version.(compare version v1_0) >= 0
-  | _ -> Version.(compare version v1_1) >= 0
+  (* From RFC9112§6.1: "A server or client that receives an HTTP/1.0 message
+     containing a Transfer-Encoding header field MUST treat the message as if
+     the framing is faulty, even if a Content-Length is present, and close the
+     connection after processing the message." *)
+  if
+    Version.(compare version v1_1) < 0
+    && Headers.mem headers "transfer-encoding"
+  then false
+  else
+    match Headers.get headers "connection" with
+    | Some "close" -> false
+    | Some "keep-alive" -> Version.(compare version v1_0) >= 0
+    | _ -> Version.(compare version v1_1) >= 0
 
 let sort_uniq xs =
   (* Though {!List.sort_uniq} performs a check on the input length and returns *
