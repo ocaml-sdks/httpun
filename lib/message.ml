@@ -55,4 +55,27 @@ let unique_content_length_values headers =
   (* XXX(seliopou): perform proper content-length parsing *)
   sort_uniq (Headers.get_multi headers "content-length")
 
+let transfer_encoding headers =
+  (* From RFC9112§6.1:
+
+     Transfer-Encoding = #transfer-coding
+
+     The field's value is a list, which may span several field lines
+     (RFC9110§5.3), of case-insensitive codings, comma-separated with optional
+     whitespace; a recipient ignores empty elements (RFC9110§5.6.1). Only the
+     last coding matters to the framing. *)
+  match Headers.get_multi headers "transfer-encoding" with
+  | [] -> `Absent
+  | values ->
+    let last_coding last value =
+      List.fold_left
+        (fun last coding ->
+           match String.trim coding with "" -> last | coding -> Some coding)
+        last
+        (String.split_on_char ',' value)
+    in
+    (match List.fold_left last_coding None values with
+    | Some coding when Headers.ci_equal coding "chunked" -> `Chunked_last
+    | Some _ | None -> `Chunked_not_last)
+
 let content_length_of_string s = try Int64.of_string s with _ -> -1L

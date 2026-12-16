@@ -103,8 +103,44 @@ let test_body_length () =
     `GET
     (res `OK Headers.(of_list [ "transfer-encoding", "CHUNKED" ]))
 
+let test_transfer_coding_list () =
+  (* From RFC9112§6.3: "If a Transfer-Encoding header field is present in a
+     response and the chunked transfer coding is not the final encoding, the
+     message body length is determined by reading the connection until it is
+     closed by the server." The codings are a list, across field lines. *)
+  let chunked = `Chunked
+  and not_chunked = `Close_delimited in
+  List.iter
+    (fun (values, expect) ->
+       let headers =
+         Headers.of_list
+           (List.map (fun value -> "transfer-encoding", value) values)
+       in
+       Alcotest.check
+         body_length
+         (String.concat " / " values)
+         expect
+         (Response.body_length
+            ~request_method:`GET
+            (Response.create `OK ~headers)))
+    [ [ "gzip, chunked" ], chunked
+    ; [ "gzip,chunked" ], chunked
+    ; [ "GZIP , Chunked " ], chunked
+    ; [ "gzip,\tchunked" ], chunked
+    ; [ "chunked," ], chunked
+    ; [ "gzip, , chunked" ], chunked
+    ; [ "gzip"; "x, chunked" ], chunked
+    ; [ "chunked, gzip" ], not_chunked
+    ; [ "chunked"; "gzip, x" ], not_chunked
+    ; [ "gzip, chunked"; "" ], chunked
+    ; [ "" ], not_chunked
+    ; [ "chunkedx" ], not_chunked
+    ; [ "gzip chunked" ], not_chunked
+    ]
+
 let tests =
   [ "parse valid", `Quick, test_parse_valid
   ; "parse invalid error", `Quick, test_parse_invalid_error
   ; "body length", `Quick, test_body_length
+  ; "transfer coding list", `Quick, test_transfer_coding_list
   ]

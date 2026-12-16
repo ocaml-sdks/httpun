@@ -56,12 +56,14 @@ module Body_length = struct
 end
 
 let body_length { headers; _ } : Body_length.t =
-  (* The last entry in transfer-encoding is the correct entry. We only accept
-     chunked transfer-encodings. *)
-  match List.rev (Headers.get_multi headers "transfer-encoding") with
-  | value :: _ when Headers.ci_equal value "chunked" -> `Chunked
-  | _ :: _ -> bad_request
-  | [] ->
+  (* From RFC9112§6.3: "If a Transfer-Encoding header field is present in a
+     request and the chunked transfer coding is not the final encoding, the
+     message body length cannot be determined reliably; the server MUST respond
+     with the 400 (Bad Request) status code and then close the connection." *)
+  match Message.transfer_encoding headers with
+  | `Chunked_last -> `Chunked
+  | `Chunked_not_last -> bad_request
+  | `Absent ->
     (match Message.unique_content_length_values headers with
     | [] -> `Fixed 0L
     | [ len ] ->
