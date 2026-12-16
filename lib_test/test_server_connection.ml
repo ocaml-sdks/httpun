@@ -496,7 +496,7 @@ let test_echo_post () =
 
 let test_streaming_response () =
   let request = Request.create `GET "/" in
-  let response = Response.create `OK in
+  let response = Response.create `OK ~headers:(Headers.encoding_fixed 12) in
 
   let t = create (streaming_handler response [ "Hello "; "world!" ]) in
   read_request t request;
@@ -589,16 +589,18 @@ let test_empty_chunked_streaming_response () =
   writer_yielded t
 
 let test_multiple_get () =
-  let t = create default_request_handler in
+  (* A response without a length would close the connection. *)
+  let response = Response.create `OK ~headers:(Headers.encoding_fixed 0) in
+  let t = create (fun reqd -> Reqd.respond_with_string reqd response "") in
   read_request t (Request.create `GET "/");
-  write_response t (Response.create `OK);
+  write_response t response;
   read_request t (Request.create `GET "/");
-  write_response t (Response.create `OK)
+  write_response t response
 
 let test_asynchronous_streaming_response_flush_immediately () =
   let continue_response = ref (fun () -> ()) in
   let request = Request.create `GET "/" in
-  let response = Response.create `OK in
+  let response = Response.create `OK ~headers:(Headers.encoding_fixed 5) in
   let request_handler reqd =
     let body =
       Reqd.respond_with_streaming ~flush_headers_immediately:true reqd response
@@ -622,7 +624,7 @@ let test_asynchronous_streaming_response_flush_immediately () =
 let test_asynchronous_streaming_response_writer_doesnt_yield () =
   let continue_response = ref (fun () -> ()) in
   let request = Request.create `GET "/" in
-  let response = Response.create `OK in
+  let response = Response.create `OK ~headers:(Headers.encoding_fixed 5) in
   let request_handler reqd =
     continue_response :=
       fun () ->
@@ -928,6 +930,31 @@ let test_connection_options () =
        (fun (version, fields, _) ->
           String.concat " / " (version :: fields), after version fields)
        cases)
+
+let test_close_delimited_response () =
+  (* From RFC9112§6.3: "Otherwise, this is a response message without a declared
+     message body length, so the message body length is determined by the number
+     of octets received prior to the server closing the connection." The server
+     must close it after such a response. *)
+  let request_handler reqd =
+    Body.Reader.close (Reqd.request_body reqd);
+    let body = Reqd.respond_with_streaming reqd (Response.create `OK) in
+    Body.Writer.write_string body "hello";
+    Body.Writer.close body
+  in
+  let t = create ~error_handler request_handler in
+  read_request t (Request.create `GET "/");
+  write_response t ~body:"hello" (Response.create `OK);
+  connection_is_shutdown t;
+  let t = create default_request_handler in
+  read_request t (Request.create `GET "/");
+  write_response t (Response.create `OK);
+  connection_is_shutdown t;
+  (* A response to HEAD has no body: the connection stays. *)
+  let t = create default_request_handler in
+  read_request t (Request.create `HEAD "/");
+  write_response t (Response.create `OK);
+  reader_ready t
 
 let test_chunked_encoding () =
   let request_handler reqd =
@@ -1286,7 +1313,7 @@ let test_immediate_flush_empty_body () =
   write_response t response
 
 let test_empty_body_no_immediate_flush () =
-  let response = Response.create `OK in
+  let response = Response.create `OK ~headers:(Headers.encoding_fixed 0) in
   let request_handler reqd =
     let resp_body =
       Reqd.respond_with_streaming ~flush_headers_immediately:false reqd response
@@ -1301,7 +1328,7 @@ let test_empty_body_no_immediate_flush () =
   writer_yielded t
 
 let test_yield_before_starting_a_response () =
-  let response = Response.create `OK in
+  let response = Response.create `OK ~headers:(Headers.encoding_fixed 0) in
   let continue_response = ref (fun () -> ()) in
   let request_handler reqd =
     Body.Reader.close (Reqd.request_body reqd);
@@ -1323,7 +1350,7 @@ let test_yield_before_starting_a_response () =
   Alcotest.(check bool) "Reader woken up" true !reader_woken_up
 
 let test_respond_before_reading_entire_body () =
-  let response = Response.create `OK in
+  let response = Response.create `OK ~headers:(Headers.encoding_fixed 0) in
   let continue_response = ref (fun () -> ()) in
   let request_handler reqd =
     (* Important that we never close the request body for this test. *)
@@ -1456,7 +1483,7 @@ let test_input_shrunk_chunked () =
   writer_closed t; *)
 
 let test_respond_before_reading_entire_body_chunked_eof () =
-  let response = Response.create `OK in
+  let response = Response.create `OK ~headers:(Headers.encoding_fixed 0) in
   let continue_response = ref (fun () -> ()) in
   let request_handler reqd =
     (* Important that we never close the request body for this test. *)
@@ -1547,7 +1574,7 @@ let test_finish_response_after_read_eof () =
   reader_closed t
 
 let test_respond_before_reading_entire_body_no_error () =
-  let response = Response.create `OK in
+  let response = Response.create `OK ~headers:(Headers.encoding_fixed 0) in
   let continue_response = ref (fun () -> ()) in
   let request_handler reqd =
     (* Important that we never close the request body for this test. *)
@@ -1589,7 +1616,7 @@ let test_respond_before_reading_entire_body_no_error () =
     !writer_woken_up
 
 let test_streaming_response_before_reading_entire_body_no_error () =
-  let response = Response.create `OK in
+  let response = Response.create `OK ~headers:(Headers.encoding_fixed 5) in
   let continue_response = ref (fun () -> ()) in
   let request_handler reqd =
     (* Important that we never close the request body for this test. *)
@@ -1932,7 +1959,7 @@ let test_race_condition_writer_issues_yield_after_reader_eof () =
   connection_is_shutdown t
 
 let test_multiple_requests_in_single_read () =
-  let response = Response.create `OK in
+  let response = Response.create `OK ~headers:(Headers.encoding_fixed 0) in
   let t = create (fun reqd -> Reqd.respond_with_string reqd response "") in
   let reqs =
     request_to_string (Request.create `GET "/")
@@ -1944,7 +1971,7 @@ let test_multiple_requests_in_single_read () =
   write_string t (response_to_string response)
 
 let test_multiple_async_requests_in_single_read () =
-  let response = Response.create `OK in
+  let response = Response.create `OK ~headers:(Headers.encoding_fixed 0) in
   let reqs_handled = ref 0 in
   let finish_handler = ref (fun () -> assert false) in
   let t =
@@ -2032,7 +2059,7 @@ let test_errored_chunked_streaming_response_async () =
   connection_is_shutdown t
 
 let test_multiple_requests_in_single_read_with_eof () =
-  let response = Response.create `OK in
+  let response = Response.create `OK ~headers:(Headers.encoding_fixed 0) in
   let t = create (fun reqd -> Reqd.respond_with_string reqd response "") in
   let reqs =
     request_to_string (Request.create `GET "/")
@@ -2636,6 +2663,9 @@ let tests =
   ; ( "HTTP/1.0 with Transfer-Encoding closes the connection"
     , `Quick
     , test_http_1_0_transfer_encoding )
+  ; ( "a close-delimited response closes the connection"
+    , `Quick
+    , test_close_delimited_response )
   ; "chunked encoding for error", `Quick, test_chunked_encoding_for_error
   ; ( "blocked write on chunked encoding"
     , `Quick

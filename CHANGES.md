@@ -20,6 +20,8 @@ Unreleased
 - httpun: read Connection as a list of case-insensitive options, across field
   lines: `Connection: Close` and `Connection: keep-alive, close` now close the
   connection, and `Connection: Keep-Alive` keeps an HTTP/1.0 one.
+- server: close the connection after a response without a declared length,
+  whose body only the connection's end delimits.
 
 0.2.0 2024-09-04
 --------------

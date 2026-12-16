@@ -64,7 +64,7 @@ module Writer = Serialize.Writer
  *     }
  *  ]}
  *
- * *)
+ *)
 type t =
   { request : Request.t
   ; request_body : Body.Reader.t
@@ -112,6 +112,15 @@ let response_exn { response_state; _ } =
   | Waiting -> failwith "httpun.Reqd.response_exn: response has not started"
   | Streaming (response, _) | Fixed response | Upgrade response -> response
 
+let close_delimited t response =
+  (* From RFC9112§6.3: without a declared length, the body ends when the server
+     closes the connection. *)
+  match
+    Response.body_length ~proxy:t.proxy ~request_method:t.request.meth response
+  with
+  | `Close_delimited -> true
+  | `Fixed _ | `Chunked | `Error _ -> false
+
 let respond_with_string t response str =
   if t.error_code <> `Ok
   then
@@ -123,6 +132,7 @@ let respond_with_string t response str =
     Writer.write_response t.writer response;
     Writer.write_string t.writer str;
     if t.persistent then t.persistent <- Response.persistent_connection response;
+    if close_delimited t response then t.persistent <- false;
     t.response_state <- Fixed response;
     Writer.wakeup t.writer
   | Streaming _ | Upgrade _ ->
@@ -142,6 +152,7 @@ let respond_with_bigstring t response (bstr : Bigstringaf.t) =
     Writer.write_response t.writer response;
     Writer.schedule_bigstring t.writer bstr;
     if t.persistent then t.persistent <- Response.persistent_connection response;
+    if close_delimited t response then t.persistent <- false;
     t.response_state <- Fixed response;
     Writer.wakeup t.writer
   | Streaming _ | Upgrade _ ->
@@ -169,6 +180,8 @@ let unsafe_respond_with_streaming ~flush_headers_immediately t response =
     in
     Writer.write_response t.writer response;
     if t.persistent then t.persistent <- Response.persistent_connection response;
+    (* As in [close_delimited]. *)
+    if encoding = `Close_delimited then t.persistent <- false;
     t.response_state <- Streaming (response, response_body);
     if flush_headers_immediately then Writer.wakeup t.writer;
     response_body
@@ -252,7 +265,7 @@ let report_error t error =
       Reader.wakeup t.reader
     | (Fixed _ | Streaming _ | Upgrade _ | Waiting), _ ->
       (* XXX(seliopou): Once additional logging support is added, log the error
-         * in case it is not spurious. *)
+       * in case it is not spurious. *)
       ())
 
 let report_exn t exn = report_error t (`Exn exn)
