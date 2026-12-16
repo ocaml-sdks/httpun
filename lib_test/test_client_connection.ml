@@ -1608,6 +1608,34 @@ let test_unsolicited_response () =
        Alcotest.(check bool) "no error" false !error)
     [ "HTTP/1.1 200 OK\r\ncontent-length: 0\r\n\r\n"; "HT\xff\xff\r\n\r\n" ]
 
+let test_short_status_code () =
+  (* A status code of one or two digits, or below 100: an error, where
+     Status.of_string raised out of [read]. *)
+  List.iter
+    (fun status_line ->
+       let request' = Request.create `GET "/" in
+       let t = create () in
+       let error = ref false in
+       let body =
+         request
+           t
+           request'
+           ~flush_headers_immediately:true
+           ~response_handler:(fun _ _ -> assert false)
+           ~error_handler:(fun _ -> error := true)
+       in
+       Body.Writer.close body;
+       write_request t request';
+       ignore (feed_string t (status_line ^ "\r\n\r\n") : int);
+       ignore (next_read_operation t : [ `Read | `Yield | `Close ]);
+       Alcotest.(check bool) status_line true !error)
+    [ "HTTP/1.1 2 OK"
+    ; "HTTP/1.1 20 OK"
+    ; "HTTP/1.1 2000 OK"
+    ; "HTTP/1.1 000 OK"
+    ; "HTTP/1.1 099 OK"
+    ]
+
 let test_chunked_error () =
   let error_handler_called = ref false in
   let request' =
@@ -2198,6 +2226,7 @@ let tests =
   ; "test chunked error", `Quick, test_chunked_error
   ; "chunked body syntax", `Quick, test_chunked_body_syntax
   ; "a response without a request", `Quick, test_unsolicited_response
+  ; "a status code not of three digits", `Quick, test_short_status_code
   ; "304 Not Modified with Content-Length", `Quick, test_304_not_modified
   ; ( "body for a request with no payload starts out closed"
     , `Quick
