@@ -5,6 +5,9 @@ Unreleased
   ([#140](https://github.com/anmonteiro/httpun/pull/140))
 - types: add `Headers.singleton`
   ([#146](https://github.com/anmonteiro/httpun/pull/146))
+- httpun: read Connection as a list of case-insensitive options, across field
+  lines: `Connection: Close` and `Connection: keep-alive, close` now close the
+  connection, and `Connection: Keep-Alive` keeps an HTTP/1.0 one.
 
 0.2.0 2024-09-04
 --------------

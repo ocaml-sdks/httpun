@@ -362,6 +362,72 @@ let test_persistent_connection_requests () =
   write_request t request';
   read_response t response
 
+let test_connection_options () =
+  (* From RFC9110§7.6.1: "Connection = #connection-option", where
+     "connection-option = token" and "Connection options are case-insensitive".
+     From RFC9112§9.6: "A client that receives a "close" connection option MUST
+     cease sending requests on that connection and close the connection after
+     reading the response message containing the "close" connection option". *)
+  let after version fields =
+    let request' = Request.create `GET "/" in
+    let t = create () in
+    let response_handler _response body =
+      let rec read () =
+        Body.Reader.schedule_read
+          body
+          ~on_eof:ignore
+          ~on_read:(fun _ ~off:_ ~len:_ -> read ())
+      in
+      read ()
+    in
+    let body =
+      request
+        t
+        request'
+        ~flush_headers_immediately:true
+        ~response_handler
+        ~error_handler:no_error_handler
+    in
+    Body.Writer.close body;
+    write_request t request';
+    writer_yielded t;
+    read_string
+      t
+      (String.concat "\r\n" ((version ^ " 200 OK") :: fields)
+      ^ "\r\nContent-Length: 2\r\n\r\nok");
+    match next_read_operation t with
+    | `Close -> "closed"
+    | `Read -> "kept"
+    | `Yield -> "yield"
+  in
+  let cases =
+    [ "HTTP/1.1", [ "Connection: close" ], "closed"
+    ; "HTTP/1.1", [ "Connection: Close" ], "closed"
+    ; "HTTP/1.1", [ "Connection: keep-alive, close" ], "closed"
+    ; "HTTP/1.1", [ "Connection: x ,CLOSE , " ], "closed"
+    ; "HTTP/1.1", [ "Connection: close"; "Connection: keep-alive" ], "closed"
+    ; "HTTP/1.1", [ "Connection: keep-alive"; "Connection: close" ], "closed"
+    ; "HTTP/1.1", [ "Connection: closed" ], "kept"
+    ; "HTTP/1.1", [ "Connection: keep-alive" ], "kept"
+    ; "HTTP/1.1", [], "kept"
+    ; "HTTP/1.0", [], "closed"
+    ; "HTTP/1.0", [ "Connection: keep-alive" ], "kept"
+    ; "HTTP/1.0", [ "Connection: Keep-Alive" ], "kept"
+    ; "HTTP/1.0", [ "Connection: x, keep-alive" ], "kept"
+    ; "HTTP/1.0", [ "Connection: keep-alive, close" ], "closed"
+    ]
+  in
+  Alcotest.(check (list (pair string string)))
+    "the connection after the response"
+    (List.map
+       (fun (version, fields, expected) ->
+          String.concat " / " (version :: fields), expected)
+       cases)
+    (List.map
+       (fun (version, fields, _) ->
+          String.concat " / " (version :: fields), after version fields)
+       cases)
+
 let test_persistent_connection_requests_pipelining () =
   let request' = Request.create `GET "/" in
   let response =
@@ -2018,6 +2084,7 @@ let tests =
   ; ( "Persistent connection, multiple GETs"
     , `Quick
     , test_persistent_connection_requests )
+  ; "Connection options", `Quick, test_connection_options
   ; ( "Persistent connection, request pipelining"
     , `Quick
     , test_persistent_connection_requests_pipelining )
