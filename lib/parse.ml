@@ -34,7 +34,15 @@ include Angstrom
 module P = struct
   let is_space = function ' ' | '\t' -> true | _ -> false
   let is_cr = function '\r' -> true | _ -> false
-  let is_space_or_colon = function ' ' | '\t' | ':' -> true | _ -> false
+
+  (* From RFC9110§5.5: "Field values containing CR, LF, or NUL characters are
+   * invalid and dangerous". A field line ends at the first: a bare CR or LF,
+   * or a NUL, then fails the [eol] that follows. *)
+  let is_field_line_end = function '\r' | '\n' | '\000' -> true | _ -> false
+
+  let is_field_name_end = function
+    | ' ' | '\t' | ':' | '\r' | '\n' | '\000' -> true
+    | _ -> false
 
   let is_hex = function
     | '0' .. '9' | 'a' .. 'f' | 'A' .. 'F' -> true
@@ -51,7 +59,7 @@ module P = struct
   let is_token
     =
     (* The commented-out ' ' and '\t' are not necessary because of the range at
-       * the top of the match. *)
+     * the top of the match. *)
     function
     | '\000' .. '\031'
     | '\127' | ')' | '(' | '<' | '>' | '@' | ',' | ';' | ':' | '\\' | '"' | '/'
@@ -80,7 +88,21 @@ let digit =
 
 let eol = string "\r\n" <?> "eol"
 let hex str = try return (Int64.of_string ("0x" ^ str)) with _ -> fail "hex"
-let skip_line = take_till P.is_cr *> eol
+let skip_line = take_till P.is_field_line_end *> eol
+
+(* Removes OWS, which is SP and HTAB, from both ends; String.trim removes LF,
+ * FF and CR too. *)
+let trim_ows s =
+  let len = String.length s in
+  let i = ref 0
+  and j = ref len in
+  while !i < len && P.is_space s.[!i] do
+    incr i
+  done;
+  while !j > !i && P.is_space s.[!j - 1] do
+    decr j
+  done;
+  if !i = 0 && !j = len then s else String.sub s !i (!j - !i)
 
 let version =
   string "HTTP/"
@@ -104,8 +126,8 @@ let header =
      which should look like this when serialized "... > header > :". *)
   lift2
     (fun key value -> key, value)
-    (take_till P.is_space_or_colon <* char ':' <* spaces)
-    (take_till P.is_cr <* eol >>| String.trim)
+    (take_till P.is_field_name_end <* char ':' <* spaces)
+    (take_till P.is_field_line_end <* eol >>| trim_ows)
   <* commit
   <?> "header"
 

@@ -5,6 +5,9 @@ Unreleased
   ([#140](https://github.com/anmonteiro/httpun/pull/140))
 - types: add `Headers.singleton`
   ([#146](https://github.com/anmonteiro/httpun/pull/146))
+- httpun: fail to parse a field line with a bare LF or CR, or a NUL, in its
+  name or value, where a bare LF in a value hid the next line in it; trim only
+  spaces and tabs around a field value.
 
 0.2.0 2024-09-04
 --------------

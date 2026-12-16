@@ -32,6 +32,43 @@ let test_parse_invalid_error () =
     ~expect:(Error ": status-code too long: \"999999937377999999999200\"")
     "HTTP/1.1 999999937377999999999200\r\n\r\n"
 
+let test_parse_field_line_characters () =
+  (* From RFC9110§5.5: "Field values containing CR, LF, or NUL characters are
+     invalid and dangerous, due to the varying ways that implementations might
+     parse and interpret those characters; a recipient of CR, LF, or NUL within
+     a field value MUST either reject the message or replace each of those
+     characters with SP before further processing or forwarding of that
+     message." *)
+  let ok headers =
+    Ok (Response.create ~headers:(Headers.of_list headers) `OK)
+  in
+  check
+    "a bare LF in a value"
+    ~expect:(Error "header > eol: string")
+    "HTTP/1.1 200 OK\r\nX: a\nContent-Length: 5\r\n\r\n";
+  check
+    "a bare CR in a value"
+    ~expect:(Error "header > eol: string")
+    "HTTP/1.1 200 OK\r\nX: a\rb\r\n\r\n";
+  check
+    "a NUL in a value"
+    ~expect:(Error "header > eol: string")
+    "HTTP/1.1 200 OK\r\nX: a\000b\r\n\r\n";
+  check
+    "a bare LF in a name"
+    ~expect:(Error "header: char ':'")
+    "HTTP/1.1 200 OK\r\nX\nContent-Length: 5\r\n\r\n";
+  (* From RFC9110§5.5: OWS around the value is not part of it; other characters
+     are. *)
+  check
+    "whitespace around a value"
+    ~expect:(ok [ "X", "a \t b" ])
+    "HTTP/1.1 200 OK\r\nX: \t a \t b \t \r\n\r\n";
+  check
+    "a form feed at the end of a value"
+    ~expect:(ok [ "X", "a\012" ])
+    "HTTP/1.1 200 OK\r\nX: a\012\r\n\r\n"
+
 let test_body_length () =
   let check message request_method response ~expect =
     let actual = Response.body_length response ~request_method in
@@ -106,5 +143,6 @@ let test_body_length () =
 let tests =
   [ "parse valid", `Quick, test_parse_valid
   ; "parse invalid error", `Quick, test_parse_invalid_error
+  ; "parse field line characters", `Quick, test_parse_field_line_characters
   ; "body length", `Quick, test_body_length
   ]
