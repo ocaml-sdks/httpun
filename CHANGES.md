@@ -5,6 +5,9 @@ Unreleased
   ([#140](https://github.com/anmonteiro/httpun/pull/140))
 - types: add `Headers.singleton`
   ([#146](https://github.com/anmonteiro/httpun/pull/146))
+- httpun: unfold obs-fold (a field line continued on the next line, which
+  starts with whitespace) in responses, which failed to parse, and reject it in
+  requests with a clearer error.
 
 0.2.0 2024-09-04
 --------------

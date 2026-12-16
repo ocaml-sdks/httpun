@@ -40,7 +40,14 @@ let test_parse_invalid_errors () =
   check
     "malformed header"
     ~expect:(Error "header: char ':'")
-    "GET / HTTP/1.1\r\nLink : /path/to/some/website\r\n\r\n"
+    "GET / HTTP/1.1\r\nLink : /path/to/some/website\r\n\r\n";
+  (* From RFC9112§5.2: "A server that receives an obs-fold in a request message
+     [...] MUST either reject the message by sending a 400 (Bad Request) [...]
+     or replace each received obs-fold with one or more SP octets". *)
+  check
+    "obs-fold"
+    ~expect:(Error "header: obs-fold")
+    "GET / HTTP/1.1\r\nX-A: b\r\n c\r\n\r\n"
 
 let test_body_length () =
   let check message request ~expect =

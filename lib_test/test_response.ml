@@ -32,6 +32,34 @@ let test_parse_invalid_error () =
     ~expect:(Error ": status-code too long: \"999999937377999999999200\"")
     "HTTP/1.1 999999937377999999999200\r\n\r\n"
 
+let test_parse_obs_fold () =
+  (* From RFC9112§5.2: "A user agent that receives an obs-fold in a response
+     message [...] MUST replace each received obs-fold with one or more SP
+     octets prior to interpreting the field value." *)
+  let ok headers =
+    Ok (Response.create ~headers:(Headers.of_list headers) `OK)
+  in
+  check
+    "a continuation line"
+    ~expect:(ok [ "X-A", "b c"; "Content-Length", "2" ])
+    "HTTP/1.1 200 OK\r\nX-A: b\r\n c\r\nContent-Length: 2\r\n\r\n";
+  check
+    "continuation lines, with tabs"
+    ~expect:(ok [ "X-A", "b c d"; "X-B", "e" ])
+    "HTTP/1.1 200 OK\r\nX-A: b \r\n\t c \r\n  d\r\nX-B: e\r\n\r\n";
+  check
+    "an empty value, then a continuation line"
+    ~expect:(ok [ "X-A", "b" ])
+    "HTTP/1.1 200 OK\r\nX-A:\r\n b\r\n\r\n";
+  check
+    "a continuation line of whitespace"
+    ~expect:(ok [ "X-A", "b" ])
+    "HTTP/1.1 200 OK\r\nX-A: b\r\n \r\n\r\n";
+  check
+    "whitespace before the first field line"
+    ~expect:(Error "header: char ':'")
+    "HTTP/1.1 200 OK\r\n X-A: b\r\n\r\n"
+
 let test_body_length () =
   let check message request_method response ~expect =
     let actual = Response.body_length response ~request_method in
@@ -106,5 +134,6 @@ let test_body_length () =
 let tests =
   [ "parse valid", `Quick, test_parse_valid
   ; "parse invalid error", `Quick, test_parse_invalid_error
+  ; "parse obs-fold", `Quick, test_parse_obs_fold
   ; "body length", `Quick, test_body_length
   ]

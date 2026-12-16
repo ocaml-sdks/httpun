@@ -497,6 +497,32 @@ let test_response_header_order () =
       headers
       (Headers.to_list received.headers)
 
+let test_response_obs_fold () =
+  (* A field value folded over two reads. *)
+  let request' = Request.create `GET "/" in
+  let received = ref None in
+  let t = create () in
+  let body =
+    request
+      t
+      request'
+      ~flush_headers_immediately:true
+      ~response_handler:(fun response _ -> received := Some response)
+      ~error_handler:no_error_handler
+  in
+  Body.Writer.close body;
+  write_request t request';
+  writer_yielded t;
+  read_string t "HTTP/1.1 200 OK\r\nX-A: b\r\n";
+  read_string t " c\r\nContent-Length: 0\r\n\r\n";
+  match !received with
+  | None -> Alcotest.fail "no response"
+  | Some received ->
+    Alcotest.(check (list (pair string string)))
+      "the value unfolded"
+      [ "X-A", "b c"; "Content-Length", "0" ]
+      (Headers.to_list received.headers)
+
 let test_report_exn () =
   let request' = Request.create `GET "/" in
   let response = Response.create `OK in
@@ -2012,6 +2038,7 @@ let tests =
   ; "send streaming body", `Quick, test_send_streaming_body
   ; "Response EOF", `Quick, test_response_eof
   ; "Response header order preserved", `Quick, test_response_header_order
+  ; "obs-fold in a response", `Quick, test_response_obs_fold
   ; "report_exn", `Quick, test_report_exn
   ; "input_shrunk", `Quick, test_input_shrunk
   ; "multiple GET, last request closes connection", `Quick, test_get_last_close
