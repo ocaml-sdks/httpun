@@ -8,6 +8,9 @@ Unreleased
 - httpun: fail to parse a status line whose reason phrase holds a control
   character other than HTAB, and a request line whose method or target holds
   one. A bare LF in the reason phrase hid the next field line in it.
+- httpun: unfold obs-fold (a field line continued on the next line, which
+  starts with whitespace) in responses, which failed to parse, and reject it in
+  requests with a clearer error.
 
 0.2.0 2024-09-04
 --------------

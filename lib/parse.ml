@@ -108,7 +108,7 @@ let version =
        (digit <* char '.')
        digit
 
-let header =
+let header ~obs_fold =
   (* From RFC7230§3.2.4:
 
      "No whitespace is allowed between the header field-name and colon. In the
@@ -120,16 +120,53 @@ let header =
      forwarding the message downstream."
 
      This can be detected by checking the message and marks in a parse failure,
-     which should look like this when serialized "... > header > :". *)
-  lift2
-    (fun key value -> key, value)
-    (take_till P.is_space_or_colon <* char ':' <* spaces)
-    (take_till P.is_cr <* eol >>| String.trim)
-  <* commit
+     which should look like this when serialized "... > header > :".
+
+     From RFC9112§5.2:
+
+     obs-fold = OWS CRLF RWS
+
+     "A server that receives an obs-fold in a request message that is not within
+     a "message/http" container MUST either reject the message by sending a 400
+     (Bad Request), preferably with a representation explaining that obsolete
+     line folding is unacceptable, or replace each received obs-fold with one or
+     more SP octets prior to interpreting the field value or forwarding the
+     message downstream. [...] A user agent that receives an obs-fold in a
+     response message that is not within a "message/http" container MUST replace
+     each received obs-fold with one or more SP octets prior to interpreting the
+     field value."
+
+     [obs_fold] says which: [`Reject] fails, [`Unfold] joins the lines with a
+     space. *)
+  let rec continuations acc =
+    peek_char_fail >>= function
+    | ' ' | '\t' ->
+      (match obs_fold with
+      | `Reject -> fail "obs-fold"
+      | `Unfold ->
+        spaces *> take_till P.is_cr <* eol <* commit >>= fun line ->
+        continuations (String.trim line :: acc))
+    | _ -> return acc
+  in
+  let field_line =
+    lift2
+      (fun key value -> key, value)
+      (take_till P.is_space_or_colon <* char ':' <* spaces)
+      (take_till P.is_cr <* eol >>| String.trim)
+    <* commit
+  in
+  field_line
+  >>= (fun (key, value) ->
+  continuations [] >>| function
+  | [] -> key, value
+  | lines ->
+    let lines = List.filter (fun s -> s <> "") (value :: List.rev lines) in
+    key, String.concat " " lines)
   <?> "header"
 
-let headers =
+let headers ~obs_fold =
   let cons x xs = x :: xs in
+  let header = header ~obs_fold in
   fix (fun headers ->
     let _emp = return [] in
     let _rec = lift2 cons header headers in
@@ -147,7 +184,9 @@ let request =
     (meth <* char ' ')
     (take_while P.is_vchar_or_obs_text <* char ' ')
     (version <* eol <* commit)
-    (headers <* eol)
+    (* A server may reject obs-fold or unfold it: rejecting is simpler, and
+     * leaves no room for a reader before httpun to see another value. *)
+    (headers ~obs_fold:`Reject <* eol)
 
 let response =
   let status =
@@ -175,7 +214,7 @@ let response =
      * that took the LF for the end of the line would see a field line where
      * this one saw a reason phrase. *)
     (take_while P.is_reason_phrase_char <* eol <* commit)
-    (headers <* eol)
+    (headers ~obs_fold:`Unfold <* eol)
 
 let finish body =
   Body.Reader.close body;
