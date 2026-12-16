@@ -82,6 +82,23 @@ let test_parse_request_line_characters () =
     ~expect:(Error ": char ' '")
     "G\001ET / HTTP/1.1\r\n\r\n"
 
+let test_parse_field_line_characters () =
+  (* From RFC9110§5.5: CR, LF and NUL in a field value: reject the message, or
+     replace them with SP. A reader that ends the line at the LF sees a
+     Content-Length field. *)
+  check
+    "a bare LF in a value"
+    ~expect:(Error "header > eol: string")
+    "GET / HTTP/1.1\r\nX: a\nContent-Length: 5\r\n\r\n";
+  check
+    "a NUL in a value"
+    ~expect:(Error "header > eol: string")
+    "GET / HTTP/1.1\r\nX: a\000b\r\n\r\n";
+  check
+    "a bare LF in a name"
+    ~expect:(Error "header: char ':'")
+    "GET / HTTP/1.1\r\nX\nContent-Length: 5\r\n\r\n"
+
 let test_body_length () =
   let check message request ~expect =
     let actual = Request.body_length request in
@@ -192,6 +209,7 @@ let test_content_length_digits () =
 let tests =
   [ "parse valid", `Quick, test_parse_valid
   ; "parse invalid errors", `Quick, test_parse_invalid_errors
+  ; "parse field line characters", `Quick, test_parse_field_line_characters
   ; "parse request line characters", `Quick, test_parse_request_line_characters
   ; "body length", `Quick, test_body_length
   ; "content-length digits", `Quick, test_content_length_digits

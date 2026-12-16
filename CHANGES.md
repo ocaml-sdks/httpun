@@ -24,6 +24,9 @@ Unreleased
   whose body only the connection's end delimits.
 - httpun: take a Content-Length of decimal digits only: `0x10`, `1_0`, `+2` and
   the like, read as OCaml numbers before, are now invalid.
+- httpun: fail to parse a field line with a bare LF or CR, or a NUL, in its
+  name or value, where a bare LF in a value hid the next line in it; trim only
+  spaces and tabs around a field value.
 
 0.2.0 2024-09-04
 --------------

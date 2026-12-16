@@ -34,7 +34,15 @@ include Angstrom
 module P = struct
   let is_space = function ' ' | '\t' -> true | _ -> false
   let is_cr = function '\r' -> true | _ -> false
-  let is_space_or_colon = function ' ' | '\t' | ':' -> true | _ -> false
+
+  (* From RFC9110§5.5: "Field values containing CR, LF, or NUL characters are
+   * invalid and dangerous". A field line ends at the first: a bare CR or LF,
+   * or a NUL, then fails the [eol] that follows. *)
+  let is_field_line_end = function '\r' | '\n' | '\000' -> true | _ -> false
+
+  let is_field_name_end = function
+    | ' ' | '\t' | ':' | '\r' | '\n' | '\000' -> true
+    | _ -> false
 
   let is_hex = function
     | '0' .. '9' | 'a' .. 'f' | 'A' .. 'F' -> true
@@ -99,7 +107,21 @@ let hex str =
   | n when Int64.compare n 0L >= 0 -> return n
   | _ | (exception _) -> fail "hex"
 
-let skip_line = take_till P.is_cr *> eol
+let skip_line = take_till P.is_field_line_end *> eol
+
+(* Removes OWS, which is SP and HTAB, from both ends; String.trim removes LF,
+ * FF and CR too. *)
+let trim_ows s =
+  let len = String.length s in
+  let i = ref 0
+  and j = ref len in
+  while !i < len && P.is_space s.[!i] do
+    incr i
+  done;
+  while !j > !i && P.is_space s.[!j - 1] do
+    decr j
+  done;
+  if !i = 0 && !j = len then s else String.sub s !i (!j - !i)
 
 let version =
   string "HTTP/"
@@ -144,15 +166,15 @@ let header ~obs_fold =
       (match obs_fold with
       | `Reject -> fail "obs-fold"
       | `Unfold ->
-        spaces *> take_till P.is_cr <* eol <* commit >>= fun line ->
-        continuations (String.trim line :: acc))
+        spaces *> take_till P.is_field_line_end <* eol <* commit >>= fun line ->
+        continuations (trim_ows line :: acc))
     | _ -> return acc
   in
   let field_line =
     lift2
       (fun key value -> key, value)
-      (take_till P.is_space_or_colon <* char ':' <* spaces)
-      (take_till P.is_cr <* eol >>| String.trim)
+      (take_till P.is_field_name_end <* char ':' <* spaces)
+      (take_till P.is_field_line_end <* eol >>| trim_ows)
     <* commit
   in
   field_line
