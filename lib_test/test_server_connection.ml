@@ -832,7 +832,8 @@ let test_error_before_read () =
   reader_ready t;
   writer_yielded t;
   (* XXX(dpatti): This seems wrong to me. Should we be sending responses when we
-     haven't even read any bytes yet? Maybe too much of an edge case to worry. *)
+     haven't even read any bytes yet? Maybe too much of an edge case to
+     worry. *)
   Alcotest.(check bool) "Error handler was invoked" true !invoked_error_handler
 
 let test_error_left_unhandled () =
@@ -845,6 +846,42 @@ let test_error_left_unhandled () =
      tradeoff to let the user respond asynchronously. *)
   reader_yielded t;
   writer_yielded t
+
+let test_http_1_0_transfer_encoding () =
+  (* From RFC9112§6.1: "A server or client that receives an HTTP/1.0 message
+     containing a Transfer-Encoding header field MUST treat the message as if
+     the framing is faulty, even if a Content-Length is present, and close the
+     connection after processing the message." *)
+  let request_handler reqd =
+    let body = Reqd.request_body reqd in
+    let data = Buffer.create 16 in
+    let rec on_read bs ~off ~len =
+      Buffer.add_string data (Bigstringaf.substring bs ~off ~len);
+      Body.Reader.schedule_read body ~on_eof ~on_read
+    and on_eof () =
+      Reqd.respond_with_string
+        reqd
+        (Response.create `OK ~headers:(Headers.encoding_fixed 2))
+        (Buffer.contents data)
+    in
+    Body.Reader.schedule_read body ~on_eof ~on_read
+  in
+  let t = create request_handler in
+  read_string
+    t
+    "POST / HTTP/1.0\r\n\
+     Connection: keep-alive\r\n\
+     Transfer-Encoding: chunked\r\n\
+     \r\n\
+     2\r\n\
+     ok\r\n\
+     0\r\n\
+     \r\n";
+  write_response
+    t
+    ~body:"ok"
+    (Response.create `OK ~headers:(Headers.encoding_fixed 2));
+  connection_is_shutdown t
 
 let test_chunked_encoding () =
   let request_handler reqd =
@@ -899,7 +936,7 @@ let test_blocked_write_on_chunked_encoding () =
     Body.Writer.write_string resp_body "gets partially written";
     Body.Writer.flush resp_body ignore
     (* Response body never gets closed but for the purposes of the test, that's
-       * OK. *)
+     * OK. *)
   in
   let t = create ~error_handler request_handler in
   writer_yielded t;
@@ -2549,6 +2586,9 @@ let tests =
   ; "error before read", `Quick, test_error_before_read
   ; "error left unhandled", `Quick, test_error_left_unhandled
   ; "chunked encoding", `Quick, test_chunked_encoding
+  ; ( "HTTP/1.0 with Transfer-Encoding closes the connection"
+    , `Quick
+    , test_http_1_0_transfer_encoding )
   ; "chunked encoding for error", `Quick, test_chunked_encoding_for_error
   ; ( "blocked write on chunked encoding"
     , `Quick
@@ -2693,9 +2733,7 @@ let tests =
   ; "CONNECT method", `Quick, test_connect_method
   ]
 
-(*
-   https://httpwg.org/specs/rfc9110.html For example, a CONNECT request (Section
+(* https://httpwg.org/specs/rfc9110.html For example, a CONNECT request (Section
    9.3.6) or a request with the Upgrade header field (Section 7.8) can occur at
    any time, not just in the first message on a connection. todo(anmonteiro):
-   add test for this
-*)
+   add test for this *)

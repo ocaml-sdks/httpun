@@ -5,6 +5,8 @@ Unreleased
   ([#140](https://github.com/anmonteiro/httpun/pull/140))
 - types: add `Headers.singleton`
   ([#146](https://github.com/anmonteiro/httpun/pull/146))
+- httpun: close the connection after an HTTP/1.0 message with
+  Transfer-Encoding, even with `Connection: keep-alive`.
 
 0.2.0 2024-09-04
 --------------
