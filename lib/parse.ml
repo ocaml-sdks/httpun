@@ -42,6 +42,18 @@ module P = struct
 
   let is_digit = function '0' .. '9' -> true | _ -> false
 
+  (* VCHAR and obs-text, from RFC5234 and RFC9110§5.5: neither space nor
+   * control character. *)
+  let is_vchar_or_obs_text = function
+    | '\033' .. '\126' | '\128' .. '\255' -> true
+    | _ -> false
+
+  (* From RFC9112§4:
+   *   reason-phrase  = 1*( HTAB / SP / VCHAR / obs-text ) *)
+  let is_reason_phrase_char = function
+    | '\t' | ' ' -> true
+    | c -> is_vchar_or_obs_text c
+
   let is_separator = function
     | ')' | '(' | '<' | '>' | '@' | ',' | ';' | ':' | '\\' | '"' | '/' | '['
     | ']' | '?' | '=' | '{' | '}' | ' ' | '\t' ->
@@ -125,12 +137,15 @@ let headers =
   >>| Headers.of_list
 
 let request =
-  let meth = take_till P.is_space >>| Method.of_string in
+  (* Neither the method nor the request-target holds a space or a control
+   * character: a reader that took a bare LF for the end of the line would see
+   * a different request. *)
+  let meth = take_while P.is_vchar_or_obs_text >>| Method.of_string in
   lift4
     (fun meth target version headers ->
        Request.create ~version ~headers meth target)
     (meth <* char ' ')
-    (take_till P.is_space <* char ' ')
+    (take_while P.is_vchar_or_obs_text <* char ' ')
     (version <* eol <* commit)
     (headers <* eol)
 
@@ -156,7 +171,10 @@ let response =
        Response.create ~reason ~version ~headers status)
     (version <* char ' ')
     (status <* char ' ')
-    (take_till P.is_cr <* eol <* commit)
+    (* A bare LF, or another control character but HTAB, is an error: a reader
+     * that took the LF for the end of the line would see a field line where
+     * this one saw a reason phrase. *)
+    (take_while P.is_reason_phrase_char <* eol <* commit)
     (headers <* eol)
 
 let finish body =
