@@ -55,4 +55,16 @@ let unique_content_length_values headers =
   (* XXX(seliopou): perform proper content-length parsing *)
   sort_uniq (Headers.get_multi headers "content-length")
 
-let content_length_of_string s = try Int64.of_string s with _ -> -1L
+let content_length_of_string s =
+  (* From RFC9110§8.6:
+
+     Content-Length = 1*DIGIT
+
+     Int64.of_string also reads a sign, underscores, and hexadecimal, octal and
+     binary numbers, which another reader would frame otherwise. It fails on a
+     number above Int64.max_int. -1 stands for an invalid value. *)
+  let rec digits i =
+    i = String.length s
+    || match s.[i] with '0' .. '9' -> digits (i + 1) | _ -> false
+  in
+  if s <> "" && digits 0 then try Int64.of_string s with _ -> -1L else -1L

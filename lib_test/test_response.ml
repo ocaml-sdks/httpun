@@ -103,8 +103,42 @@ let test_body_length () =
     `GET
     (res `OK Headers.(of_list [ "transfer-encoding", "CHUNKED" ]))
 
+let test_content_length_digits () =
+  (* From RFC9110§8.6: Content-Length = 1*DIGIT *)
+  List.iter
+    (fun (value, expect) ->
+       Alcotest.check
+         body_length
+         (Printf.sprintf "%S" value)
+         (match expect with
+         | Some n -> `Fixed n
+         | None -> `Error `Internal_server_error)
+         (Response.body_length
+            ~request_method:`GET
+            (Response.create
+               `OK
+               ~headers:(Headers.of_list [ "content-length", value ]))))
+    [ "0", Some 0L
+    ; "2", Some 2L
+    ; "007", Some 7L
+    ; "9223372036854775807", Some Int64.max_int
+    ; "9223372036854775808", None
+    ; "99999999999999999999", None
+    ; "0x10", None
+    ; "0o7", None
+    ; "0b1", None
+    ; "1_0", None
+    ; "+2", None
+    ; "-1", None
+    ; "-0", None
+    ; "", None
+    ; "1 2", None
+    ; "2,", None
+    ]
+
 let tests =
   [ "parse valid", `Quick, test_parse_valid
   ; "parse invalid error", `Quick, test_parse_invalid_error
   ; "body length", `Quick, test_body_length
+  ; "content-length digits", `Quick, test_content_length_digits
   ]
