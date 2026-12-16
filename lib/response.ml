@@ -93,12 +93,14 @@ let body_length ?(proxy = false) ~request_method { status; headers; _ } :
   | s, _ when Status.is_informational s -> `Fixed 0L
   | s, `CONNECT when Status.is_successful s -> `Close_delimited
   | _, _ ->
-    (* The last entry in transfer-encoding is the correct entry. We only handle
-       chunked transfer-encodings. *)
-    (match List.rev (Headers.get_multi headers "transfer-encoding") with
-    | value :: _ when Headers.ci_equal value "chunked" -> `Chunked
-    | _ :: _ -> `Close_delimited
-    | [] ->
+    (* From RFC9112§6.3: "If a Transfer-Encoding header field is present in a
+       response and the chunked transfer coding is not the final encoding, the
+       message body length is determined by reading the connection until it is
+       closed by the server." *)
+    (match Message.transfer_encoding headers with
+    | `Chunked_last -> `Chunked
+    | `Chunked_not_last -> `Close_delimited
+    | `Absent ->
       (match Message.unique_content_length_values headers with
       | [] -> `Close_delimited
       | [ len ] ->

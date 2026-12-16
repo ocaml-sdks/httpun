@@ -1719,6 +1719,52 @@ let test_chunked_error () =
   writer_closed t;
   connection_is_shutdown t
 
+let test_chunked_last_coding () =
+  (* From RFC9112§6.3: "If a Transfer-Encoding header field is present and the
+     chunked transfer coding is the final encoding, the message body length is
+     determined by reading and decoding the chunked data until the transfer
+     coding indicates the data is complete." *)
+  let request' = Request.create `GET "/" in
+  let t = create () in
+  let data = Buffer.create 16
+  and eof = ref false in
+  let response_handler _response body =
+    let rec read () =
+      Body.Reader.schedule_read
+        body
+        ~on_eof:(fun () -> eof := true)
+        ~on_read:(fun bs ~off ~len ->
+          Buffer.add_string data (Bigstringaf.substring bs ~off ~len);
+          read ())
+    in
+    read ()
+  in
+  let body =
+    request
+      t
+      request'
+      ~flush_headers_immediately:true
+      ~response_handler
+      ~error_handler:no_error_handler
+  in
+  Body.Writer.close body;
+  write_request t request';
+  writer_yielded t;
+  read_string
+    t
+    "HTTP/1.1 200 OK\r\n\
+     Transfer-Encoding: gzip, chunked\r\n\
+     \r\n\
+     2\r\n\
+     ok\r\n\
+     0\r\n\
+     \r\n";
+  Alcotest.(check (pair string bool))
+    "the chunks' data, then the end"
+    ("ok", true)
+    (Buffer.contents data, !eof);
+  reader_ready ~msg:"the connection is kept" t
+
 let test_304_not_modified () =
   let error_handler_called = ref false in
   let request' = Request.create `GET "/" in
@@ -2254,6 +2300,7 @@ let tests =
   ; "chunked body syntax", `Quick, test_chunked_body_syntax
   ; "a response without a request", `Quick, test_unsolicited_response
   ; "a status code not of three digits", `Quick, test_short_status_code
+  ; "chunked as the last of a list", `Quick, test_chunked_last_coding
   ; "304 Not Modified with Content-Length", `Quick, test_304_not_modified
   ; ( "body for a request with no payload starts out closed"
     , `Quick

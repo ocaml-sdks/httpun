@@ -124,9 +124,44 @@ let test_body_length () =
     ~expect:`Chunked
     (req `GET Headers.(of_list [ "transfer-encoding", "CHUNKED" ]))
 
+let test_transfer_coding_list () =
+  (* From RFC9112§6.3: "If a Transfer-Encoding header field is present in a
+     request and the chunked transfer coding is not the final encoding, the
+     message body length cannot be determined reliably; the server MUST respond
+     with the 400 (Bad Request) status code and then close the connection." The
+     codings are a list, across field lines. *)
+  let chunked = `Chunked
+  and not_chunked = `Error `Bad_request in
+  List.iter
+    (fun (values, expect) ->
+       let headers =
+         Headers.of_list
+           (List.map (fun value -> "transfer-encoding", value) values)
+       in
+       Alcotest.check
+         body_length
+         (String.concat " / " values)
+         expect
+         (Request.body_length (Request.create `POST ~headers "/")))
+    [ [ "gzip, chunked" ], chunked
+    ; [ "gzip,chunked" ], chunked
+    ; [ "GZIP , Chunked " ], chunked
+    ; [ "gzip,\tchunked" ], chunked
+    ; [ "chunked," ], chunked
+    ; [ "gzip, , chunked" ], chunked
+    ; [ "gzip"; "x, chunked" ], chunked
+    ; [ "chunked, gzip" ], not_chunked
+    ; [ "chunked"; "gzip, x" ], not_chunked
+    ; [ "gzip, chunked"; "" ], chunked
+    ; [ "" ], not_chunked
+    ; [ "chunkedx" ], not_chunked
+    ; [ "gzip chunked" ], not_chunked
+    ]
+
 let tests =
   [ "parse valid", `Quick, test_parse_valid
   ; "parse invalid errors", `Quick, test_parse_invalid_errors
   ; "parse request line characters", `Quick, test_parse_request_line_characters
   ; "body length", `Quick, test_body_length
+  ; "transfer coding list", `Quick, test_transfer_coding_list
   ]

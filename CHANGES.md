@@ -11,6 +11,10 @@ Unreleased
 - httpun: unfold obs-fold (a field line continued on the next line, which
   starts with whitespace) in responses, which failed to parse, and reject it in
   requests with a clearer error.
+- httpun: read Transfer-Encoding as a list of codings, across field lines, and
+  frame a message as chunked when chunked is the last coding, as in
+  `Transfer-Encoding: gzip, chunked`; only a last field line of exactly
+  `chunked` counted before.
 
 0.2.0 2024-09-04
 --------------
