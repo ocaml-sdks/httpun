@@ -22,6 +22,8 @@ Unreleased
   connection, and `Connection: Keep-Alive` keeps an HTTP/1.0 one.
 - server: close the connection after a response without a declared length,
   whose body only the connection's end delimits.
+- httpun: take a Content-Length of decimal digits only: `0x10`, `1_0`, `+2` and
+  the like, read as OCaml numbers before, are now invalid.
 
 0.2.0 2024-09-04
 --------------
