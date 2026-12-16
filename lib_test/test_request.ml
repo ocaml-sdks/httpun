@@ -42,6 +42,39 @@ let test_parse_invalid_errors () =
     ~expect:(Error "header: char ':'")
     "GET / HTTP/1.1\r\nLink : /path/to/some/website\r\n\r\n"
 
+let test_parse_request_line_characters () =
+  (* From RFC9110§9.1: method = token; from RFC9112§3.2, the request-target has
+     no control characters. A reader that ends the line at the LF sees a
+     different request. *)
+  check
+    "obs-text in the target"
+    ~expect:(Ok (Request.create `GET "/caf\xc3\xa9"))
+    "GET /caf\xc3\xa9 HTTP/1.1\r\n\r\n";
+  check
+    "a bare LF in the target"
+    ~expect:(Error ": char ' '")
+    "GET /\nX: HTTP/1.1\r\n\r\n";
+  check
+    "a bare CR in the target"
+    ~expect:(Error ": char ' '")
+    "GET /\rX: HTTP/1.1\r\n\r\n";
+  check
+    "a NUL in the target"
+    ~expect:(Error ": char ' '")
+    "GET /a\000b HTTP/1.1\r\n\r\n";
+  check
+    "DEL in the target"
+    ~expect:(Error ": char ' '")
+    "GET /a\127b HTTP/1.1\r\n\r\n";
+  check
+    "a bare LF in the method"
+    ~expect:(Error ": char ' '")
+    "GET\nX / HTTP/1.1\r\n\r\n";
+  check
+    "a control character in the method"
+    ~expect:(Error ": char ' '")
+    "G\001ET / HTTP/1.1\r\n\r\n"
+
 let test_body_length () =
   let check message request ~expect =
     let actual = Request.body_length request in
@@ -87,5 +120,6 @@ let test_body_length () =
 let tests =
   [ "parse valid", `Quick, test_parse_valid
   ; "parse invalid errors", `Quick, test_parse_invalid_errors
+  ; "parse request line characters", `Quick, test_parse_request_line_characters
   ; "body length", `Quick, test_body_length
   ]

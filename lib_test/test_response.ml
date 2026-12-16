@@ -32,6 +32,30 @@ let test_parse_invalid_error () =
     ~expect:(Error ": status-code too long: \"999999937377999999999200\"")
     "HTTP/1.1 999999937377999999999200\r\n\r\n"
 
+let test_parse_reason_phrase () =
+  (* From RFC9112§4: reason-phrase = 1*( HTAB / SP / VCHAR / obs-text ) *)
+  let ok reason = Ok (Response.create ~reason `OK) in
+  check "empty" ~expect:(ok "") "HTTP/1.1 200 \r\n\r\n";
+  check "spaces" ~expect:(ok " O K") "HTTP/1.1 200  O K\r\n\r\n";
+  check "a tab" ~expect:(ok "O\tK") "HTTP/1.1 200 O\tK\r\n\r\n";
+  check
+    "obs-text"
+    ~expect:(ok "\xc3\x87a va")
+    "HTTP/1.1 200 \xc3\x87a va\r\n\r\n";
+  (* A reader that ends the line at the LF sees a Content-Length field, which
+     must not become part of the reason phrase. *)
+  check
+    "a bare LF"
+    ~expect:(Error "eol: string")
+    "HTTP/1.1 200 OK\nContent-Length: 2\r\n\r\n";
+  check "a bare CR" ~expect:(Error "eol: string") "HTTP/1.1 200 OK\rX\r\n\r\n";
+  check "a NUL" ~expect:(Error "eol: string") "HTTP/1.1 200 O\000K\r\n\r\n";
+  check
+    "a control character"
+    ~expect:(Error "eol: string")
+    "HTTP/1.1 200 O\001K\r\n\r\n";
+  check "DEL" ~expect:(Error "eol: string") "HTTP/1.1 200 O\127K\r\n\r\n"
+
 let test_body_length () =
   let check message request_method response ~expect =
     let actual = Response.body_length response ~request_method in
@@ -106,5 +130,6 @@ let test_body_length () =
 let tests =
   [ "parse valid", `Quick, test_parse_valid
   ; "parse invalid error", `Quick, test_parse_invalid_error
+  ; "parse reason phrase", `Quick, test_parse_reason_phrase
   ; "body length", `Quick, test_body_length
   ]
