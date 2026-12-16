@@ -46,10 +46,26 @@ let persistent_connection ?(proxy = false) version headers =
     && Headers.mem headers "transfer-encoding"
   then false
   else
-    match Headers.get headers "connection" with
-    | Some "close" -> false
-    | Some "keep-alive" -> Version.(compare version v1_0) >= 0
-    | _ -> Version.(compare version v1_1) >= 0
+    (* From RFC9110§7.6.1: "Connection = #connection-option", where
+       "connection-option = token", and "Connection options are
+       case-insensitive." The list may span several field lines
+       (RFC9110§5.3). *)
+    match Headers.get_multi headers "connection" with
+    | [] -> Version.(compare version v1_1) >= 0
+    | values ->
+      let has option =
+        List.exists
+          (fun value ->
+             List.exists
+               (fun option' -> Headers.ci_equal (String.trim option') option)
+               (String.split_on_char ',' value))
+          values
+      in
+      if has "close"
+      then false
+      else if has "keep-alive"
+      then Version.(compare version v1_0) >= 0
+      else Version.(compare version v1_1) >= 0
 
 let sort_uniq xs =
   (* Though {!List.sort_uniq} performs a check on the input length and returns *

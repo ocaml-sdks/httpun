@@ -883,6 +883,52 @@ let test_http_1_0_transfer_encoding () =
     (Response.create `OK ~headers:(Headers.encoding_fixed 2));
   connection_is_shutdown t
 
+let test_connection_options () =
+  (* From RFC9110§7.6.1: "Connection = #connection-option", where
+     "connection-option = token" and "Connection options are case-insensitive".
+     From RFC9112§9.6: "A server that receives a "close" connection option MUST
+     initiate closure of the connection [...] after it sends the final response
+     to the request that contained the "close" connection option." *)
+  let response = Response.create `OK ~headers:(Headers.encoding_fixed 0) in
+  let after version fields =
+    let t = create (fun reqd -> Reqd.respond_with_string reqd response "") in
+    read_string
+      t
+      (String.concat "\r\n" (("GET / " ^ version) :: fields) ^ "\r\n\r\n");
+    write_response t response;
+    match current_read_operation t with
+    | `Close -> "closed"
+    | `Read -> "kept"
+    | `Yield -> "yield"
+  in
+  let cases =
+    [ "HTTP/1.1", [ "Connection: close" ], "closed"
+    ; "HTTP/1.1", [ "Connection: Close" ], "closed"
+    ; "HTTP/1.1", [ "Connection: keep-alive, close" ], "closed"
+    ; "HTTP/1.1", [ "Connection: x ,CLOSE , " ], "closed"
+    ; "HTTP/1.1", [ "Connection: close"; "Connection: keep-alive" ], "closed"
+    ; "HTTP/1.1", [ "Connection: keep-alive"; "Connection: close" ], "closed"
+    ; "HTTP/1.1", [ "Connection: closed" ], "kept"
+    ; "HTTP/1.1", [ "Connection: keep-alive" ], "kept"
+    ; "HTTP/1.1", [], "kept"
+    ; "HTTP/1.0", [], "closed"
+    ; "HTTP/1.0", [ "Connection: keep-alive" ], "kept"
+    ; "HTTP/1.0", [ "Connection: Keep-Alive" ], "kept"
+    ; "HTTP/1.0", [ "Connection: x, keep-alive" ], "kept"
+    ; "HTTP/1.0", [ "Connection: keep-alive, close" ], "closed"
+    ]
+  in
+  Alcotest.(check (list (pair string string)))
+    "the connection after the response"
+    (List.map
+       (fun (version, fields, expected) ->
+          String.concat " / " (version :: fields), expected)
+       cases)
+    (List.map
+       (fun (version, fields, _) ->
+          String.concat " / " (version :: fields), after version fields)
+       cases)
+
 let test_chunked_encoding () =
   let request_handler reqd =
     let response = Response.create `OK ~headers:Headers.encoding_chunked in
@@ -2549,6 +2595,7 @@ let tests =
     , test_commit_parse_after_every_header )
   ; "single GET", `Quick, test_single_get
   ; "multiple GETs", `Quick, test_multiple_get
+  ; "Connection options", `Quick, test_connection_options
   ; "asynchronous response", `Quick, test_asynchronous_response
   ; ( "asynchronous response, asynchronous body"
     , `Quick

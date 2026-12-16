@@ -17,6 +17,9 @@ Unreleased
   `chunked` counted before.
 - httpun: close the connection after an HTTP/1.0 message with
   Transfer-Encoding, even with `Connection: keep-alive`.
+- httpun: read Connection as a list of case-insensitive options, across field
+  lines: `Connection: Close` and `Connection: keep-alive, close` now close the
+  connection, and `Connection: Keep-Alive` keeps an HTTP/1.0 one.
 
 0.2.0 2024-09-04
 --------------
