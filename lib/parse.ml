@@ -242,6 +242,65 @@ let finish body =
   Body.Reader.close body;
   commit
 
+(* From RFC9112§7.1.2:
+ *   trailer-section = *( field-line CRLF )
+ *
+ * The section, after the last chunk, ends with an empty line. Its lines are
+ * read up to their CRLF and committed one by one, within
+ * [max_trailer_section] bytes in all, so that a peer can't make the section
+ * take more memory, nor keep the body going for ever without sending any of
+ * it. Each line goes on to [headers], which parses the section as it comes: a
+ * trailer field follows the rules of a header field, and a line that is not
+ * one fails at once. *)
+let max_trailer_section = 0x10000
+
+let trailers ~obs_fold =
+  (* A line, up to its CRLF, within [budget] bytes: the line and the budget
+   * left. It ends at the CRLF, without looking further, so that the section's
+   * end is read as soon as it comes. *)
+  let read_line budget =
+    let rec go acc budget =
+      scan budget (fun n c -> if n = 0 || c = '\r' then None else Some (n - 1))
+      >>= fun (s, budget) ->
+      peek_char >>= function
+      | None -> fail "expected more from trailer section"
+      | Some _ when budget < 2 -> fail "trailer section too large"
+      | Some _ ->
+        char '\r' *> peek_char_fail >>= fun c ->
+        if c = '\n'
+        then
+          advance 1 >>| fun () ->
+          String.concat "" (List.rev ("\r\n" :: s :: acc)), budget - 2
+        else go ("\r" :: s :: acc) (budget - 1)
+    in
+    go [] budget
+  in
+  (* [state], the parse of the section so far, takes [line]. *)
+  let rec next state (line, budget) =
+    if line = "\r\n"
+    then
+      match Buffered.feed (Buffered.feed state (`String line)) `Eof with
+      | Buffered.Done (_, trailers) -> return trailers
+      | Buffered.Fail (_, marks, msg) -> fail_with marks msg
+      | Buffered.Partial _ -> assert false
+    else
+      match Buffered.feed state (`String line) with
+      | Buffered.Partial _ as state -> read_line budget <* commit >>= next state
+      | Buffered.Fail (_, marks, msg) -> fail_with marks msg
+      | Buffered.Done _ -> assert false
+  and fail_with marks msg =
+    List.fold_right (fun mark p -> p <?> mark) marks (fail msg)
+  in
+  read_line max_trailer_section
+  <* commit
+  >>= ( function
+   | "\r\n", _ -> return Headers.empty
+   | first ->
+     next
+       (Buffered.parse ~initial_buffer_size:256 (headers ~obs_fold <* eol))
+       first )
+  <?> "trailers"
+
 let schedule_size body n =
   let faraday = Body.Reader.unsafe_faraday body in
   (* XXX(seliopou): performance regression due to switching to a single output *
@@ -252,7 +311,7 @@ let schedule_size body n =
    else take_bigstring n >>| fun s -> Faraday.schedule_bigstring faraday s)
   *> commit
 
-let body ~encoding body =
+let body ~obs_fold ~encoding body =
   let rec fixed n ~unexpected =
     if n = 0L
     then unit
@@ -283,12 +342,10 @@ let body ~encoding body =
      *   chunk-ext      = *( BWS ";" BWS chunk-ext-name
      *                       [ BWS "=" BWS chunk-ext-val ] )
      *
-     * The httpun API has no way of exposing chunk extensions or trailer fields
-     * to the user: the parser skips them. A chunk's extensions are limited to
-     * [max_chunk_ext] bytes, and the trailer section to [max_trailers] fields,
-     * so that a peer can't keep the body going without sending any of it. *)
-    let max_chunk_ext = 1024
-    and max_trailers = 100 in
+     * The httpun API has no way of exposing chunk extensions to the user: the
+     * parser skips them, up to [max_chunk_ext] bytes per chunk, so that a peer
+     * can't keep the body going without sending any of it. *)
+    let max_chunk_ext = 1024 in
     let chunk_ext =
       skip_while P.is_space *> peek_char >>= function
       | Some ';' ->
@@ -302,15 +359,6 @@ let body ~encoding body =
         if n > max_chunk_ext then fail "chunk extension too long" else unit
       | _ -> unit
     in
-    let rec trailers n =
-      eol *> unit
-      <|>
-      if n >= max_trailers
-      then fail "too many trailer fields"
-      else
-        (* trailer-section = *( field-line CRLF ), from RFC9112§7.1.2 *)
-        token *> char ':' *> skip_line *> trailers (n + 1)
-    in
     fix (fun p ->
       let _hex =
         take_while1 P.is_hex
@@ -321,7 +369,10 @@ let body ~encoding body =
       in
       _hex >>= fun size ->
       if size = 0L
-      then trailers 0 >>= fun () -> finish body
+      then (
+        trailers ~obs_fold >>= fun trailers ->
+        Body.Reader.set_trailers body trailers;
+        finish body)
       else fixed size ~unexpected:"expected more from body chunk" *> eol *> p)
   | `Close_delimited ->
     fix (fun p ->
@@ -398,7 +449,7 @@ module Reader = struct
               (Optional_thunk.some (fun () -> wakeup (Lazy.force t)))
         in
         handler request request_body;
-        body ~encoding request_body *> ok
+        body ~obs_fold:`Reject ~encoding request_body *> ok
     and t = lazy (create (parser t handler)) in
     Lazy.force t
 
@@ -445,7 +496,7 @@ module Reader = struct
                 (Optional_thunk.some (fun () -> wakeup (Lazy.force t)))
           in
           respd.response_handler response response_body;
-          body ~encoding response_body *> ok)
+          body ~obs_fold:`Unfold ~encoding response_body *> ok)
     in
     let rec t = lazy (create (parser t request_queue)) in
     Lazy.force t

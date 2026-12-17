@@ -69,6 +69,16 @@ module Body : sig
     val is_closed : t -> bool
     (** [is_closed t] is [true] if {!close} has been called on [t] and [false]
         otherwise. A closed [t] may still have bytes available for reading. *)
+
+    val trailers : t -> Headers.t
+    (** [trailers t] is the trailer section of a chunked body: the fields that
+        follow the last chunk (RFC9112§7.1.2). It is known once [on_eof] has
+        been called at the end of the body: before that, and for a body that
+        is not chunked, has no trailer section or did not come in full, it is
+        {!Headers.empty}. Trailer fields follow the rules of header fields,
+        and the section may take up to 64 KiB. httpun does not merge them into
+        the header section, nor does it drop those that RFC9110§6.5.1 does
+        not allow there. *)
   end
 
   module Writer : sig

@@ -1638,9 +1638,9 @@ let test_chunked_body_syntax () =
     ; ( "a chunk extension too long"
       , "5;" ^ String.make 2000 'a' ^ "\r\nhello\r\n0\r\n\r\n"
       , {|"" error|} )
-    ; ( "too many trailer fields"
+    ; ( "a trailer section over 64 KiB"
       , "5\r\nhello\r\n0\r\n"
-        ^ String.concat "" (List.init 200 (fun _ -> "x: 1\r\n"))
+        ^ String.concat "" (List.init 20_000 (fun _ -> "x: 1\r\n"))
         ^ "\r\n"
       , {|"hello" error|} )
     ; ( "a last chunk, then not a field line"
@@ -2330,6 +2330,181 @@ let test_client_connect () =
   Alcotest.(check bool) "Writer woken up" true !writer_woken_up;
   connection_is_shutdown t
 
+(* The fields of [h], with a long value as its length. *)
+let show_fields h =
+  match Headers.to_list h with
+  | [] -> "none"
+  | fields ->
+    String.concat
+      ", "
+      (List.map
+         (fun (name, value) ->
+            if String.length value > 20
+            then Printf.sprintf "%s: <%d bytes>" name (String.length value)
+            else name ^ ": " ^ value)
+         fields)
+
+(* A chunked response whose body is [wire], fed [piece] bytes at a time, then
+   the end of the input if [eof]: its body, then the trailers that [on_eof] sees
+   and the bytes not read, if any, or "error". *)
+let chunked_trailers ?(piece = max_int) ?(eof = false) wire =
+  let request' = Request.create `GET "/" in
+  let response = Response.create `OK ~headers:Headers.encoding_chunked in
+  let t = create () in
+  let data = Buffer.create 16
+  and result = ref "no end"
+  and failed = ref false in
+  let response_handler _response body =
+    let rec read () =
+      Body.Reader.schedule_read
+        body
+        ~on_eof:(fun () -> result := show_fields (Body.Reader.trailers body))
+        ~on_read:(fun bs ~off ~len ->
+          if Headers.to_list (Body.Reader.trailers body) <> []
+          then Buffer.add_string data "(trailers before the end)";
+          Buffer.add_string data (Bigstringaf.substring bs ~off ~len);
+          read ())
+    in
+    read ()
+  in
+  let body =
+    request
+      t
+      request'
+      ~flush_headers_immediately:true
+      ~response_handler
+      ~error_handler:(fun _ -> failed := true)
+  in
+  Body.Writer.close body;
+  write_request t request';
+  read_response t response;
+  let rec feed pending off =
+    if off >= String.length wire
+    then pending
+    else
+      let n = min piece (String.length wire - off) in
+      let input = pending ^ String.sub wire off n in
+      let used = feed_string t input in
+      feed (String.sub input used (String.length input - used)) (off + n)
+  in
+  let pending = feed "" 0 in
+  let pending =
+    if eof
+    then
+      let len = String.length pending in
+      let used =
+        read_eof t (Bigstringaf.of_string pending ~off:0 ~len) ~off:0 ~len
+      in
+      String.sub pending used (len - used)
+    else pending
+  in
+  (* As a runtime does after each read: it reports a parse error. *)
+  ignore (next_read_operation t : [ `Read | `Yield | `Close ]);
+  if !failed
+  then Printf.sprintf "%S error" (Buffer.contents data)
+  else
+    Printf.sprintf
+      "%S %s%s"
+      (Buffer.contents data)
+      !result
+      (if pending = ""
+       then ""
+       else Printf.sprintf " (%d bytes not read)" (String.length pending))
+
+let test_trailers () =
+  let field n = "x: " ^ String.make n 'a' ^ "\r\n" in
+  let cases =
+    [ "none", "5\r\nhello\r\n0\r\n\r\n", {|"hello" none|}
+    ; ( "two fields"
+      , "5\r\nhello\r\n0\r\nx-a: 1\r\nX-B:  two words \r\n\r\n"
+      , {|"hello" x-a: 1, X-B: two words|} )
+    ; ( "a byte at a time"
+      , "5\r\nhello\r\n0\r\nx-a: 1\r\nX-B:  two words \r\n\r\n"
+      , {|"hello" x-a: 1, X-B: two words|} )
+    ; "a field twice", "0\r\nx: 1\r\nx: 2\r\n\r\n", {|"" x: 1, x: 2|}
+    ; "an empty value", "0\r\nx:\r\n\r\n", {|"" x: |}
+    ; ( "the section at 64 KiB"
+      , "0\r\n" ^ field (0x10000 - 7) ^ "\r\n"
+      , {|"" x: <65529 bytes>|} )
+    ; ( "the section over 64 KiB"
+      , "0\r\n" ^ field (0x10000 - 6) ^ "\r\n"
+      , {|"" error|} )
+    ; ( "many fields, over 64 KiB in all"
+      , "0\r\n" ^ String.concat "" (List.init 20 (fun _ -> field 4000)) ^ "\r\n"
+      , {|"" error|} )
+    ; ( "a line that does not end"
+      , "0\r\nx: " ^ String.make 100_000 'a'
+      , {|"" error|} )
+    ; "not a field line", "5\r\nhello\r\n0\r\nhello\r\n\r\n", {|"hello" error|}
+    ; ( "not a field line, before the end of the section"
+      , "5\r\nhello\r\n0\r\nx y\r\n"
+      , {|"hello" error|} )
+    ; "a space before the colon", "0\r\nx : 1\r\n\r\n", {|"" error|}
+    ; "obs-fold, unfolded", "0\r\nx: a\r\n  b\r\n\r\n", {|"" x: a b|}
+    ; "a bare LF in a value", "0\r\nx: a\ny: b\r\n\r\n", {|"" error|}
+    ; "a NUL in a value", "0\r\nx: a\000b\r\n\r\n", {|"" error|}
+    ; "cut short", "5\r\nhello\r\n0\r\nx: 1\r\n", {|"hello" no end|}
+    ]
+  in
+  Alcotest.(check (list (pair string string)))
+    "the body, then the trailers or an error"
+    (List.map (fun (what, _, expected) -> what, expected) cases)
+    (List.map
+       (fun (what, wire, _) ->
+          let piece = if what = "a byte at a time" then 1 else max_int in
+          what, chunked_trailers ~piece wire)
+       cases);
+  Alcotest.(check string)
+    "the input ends in the trailer section"
+    {|"hello" error|}
+    (chunked_trailers ~eof:true "5\r\nhello\r\n0\r\nx: 1\r\n")
+
+let test_trailers_then_next_response () =
+  let request' = Request.create `GET "/" in
+  let t = create () in
+  let trailers = ref [] in
+  let response_handler response body =
+    if response.Response.status = `OK
+    then
+      Body.Reader.schedule_read
+        body
+        ~on_eof:(fun () ->
+          trailers := Headers.to_list (Body.Reader.trailers body) :: !trailers)
+        ~on_read:(fun _ ~off:_ ~len:_ -> ())
+    else
+      Body.Reader.schedule_read
+        body
+        ~on_eof:(fun () -> ())
+        ~on_read:(fun _ ~off:_ ~len:_ -> ())
+  in
+  let send () =
+    let body =
+      request
+        t
+        request'
+        ~flush_headers_immediately:true
+        ~response_handler
+        ~error_handler:no_error_handler
+    in
+    Body.Writer.close body;
+    write_request t request'
+  in
+  send ();
+  read_response t (Response.create `OK ~headers:Headers.encoding_chunked);
+  read_string t "0\r\nx: 1\r\n\r\n";
+  Alcotest.(check (list (list (pair string string))))
+    "the trailers"
+    [ [ "x", "1" ] ]
+    !trailers;
+  reader_ready t;
+  send ();
+  read_response t (Response.create `OK ~headers:Headers.encoding_chunked);
+  read_string t "0\r\n\r\n";
+  Alcotest.(check (list (list (pair string string))))
+    "no trailers in the next response"
+    [ []; [ "x", "1" ] ]
+    !trailers
+
 let tests =
   [ ( "commit parse after every header line"
     , `Quick
@@ -2451,4 +2626,6 @@ let tests =
     , `Quick
     , test_can_read_response_after_write_eof )
   ; "Client support for CONNECT", `Quick, test_client_connect
+  ; "trailers", `Quick, test_trailers
+  ; "trailers, then the next response", `Quick, test_trailers_then_next_response
   ]

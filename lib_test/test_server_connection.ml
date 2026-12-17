@@ -2614,6 +2614,75 @@ let test_connect_method () =
   Alcotest.(check bool) "Callback was called" true !upgraded;
   reader_yielded t
 
+let test_request_trailers () =
+  (* The handler answers with the request's body and trailers. *)
+  let handler reqd =
+    let request_body = Reqd.request_body reqd in
+    let data = Buffer.create 16 in
+    let rec on_read buffer ~off ~len =
+      Buffer.add_string data (Bigstringaf.substring ~off ~len buffer);
+      Body.Reader.schedule_read request_body ~on_eof ~on_read
+    and on_eof () =
+      let trailers =
+        List.map
+          (fun (name, value) -> name ^ ": " ^ value)
+          (Headers.to_list (Body.Reader.trailers request_body))
+      in
+      let body = String.concat "; " (Buffer.contents data :: trailers) in
+      Reqd.respond_with_string
+        reqd
+        (Response.create
+           `OK
+           ~headers:
+             (Headers.of_list
+                [ "content-length", string_of_int (String.length body) ]))
+        body
+    in
+    Body.Reader.schedule_read request_body ~on_eof ~on_read
+  in
+  let t = create handler in
+  let request = Request.create `POST "/" ~headers:Headers.encoding_chunked in
+  read_request t request;
+  read_string t "5\r\nhello\r\n0\r\nx-a: 1\r\nx-b: 2\r\n\r\n";
+  let body = "hello; x-a: 1; x-b: 2" in
+  write_response
+    t
+    ~body
+    (Response.create
+       `OK
+       ~headers:
+         (Headers.of_list
+            [ "content-length", string_of_int (String.length body) ]));
+  (* The next request, without trailers. *)
+  read_request t request;
+  read_string t "2\r\nok\r\n0\r\n\r\n";
+  write_response
+    t
+    ~body:"ok"
+    (Response.create `OK ~headers:(Headers.of_list [ "content-length", "2" ]))
+
+let test_request_trailers_obs_fold () =
+  let error_queue = ref None in
+  let error_handler ?request:_ error _start_response =
+    error_queue := Some error
+  in
+  let eof = ref false in
+  let request_handler reqd =
+    let request_body = Reqd.request_body reqd in
+    let rec on_read _ ~off:_ ~len:_ =
+      Body.Reader.schedule_read request_body ~on_eof ~on_read
+    and on_eof () = eof := true in
+    Body.Reader.schedule_read request_body ~on_eof ~on_read
+  in
+  let t = create ~error_handler request_handler in
+  read_request t (Request.create `POST "/" ~headers:Headers.encoding_chunked);
+  ignore (feed_string t "0\r\nx: a\r\n b\r\n\r\n" : int);
+  reader_closed t;
+  Alcotest.(check bool) "no trailers read" false !eof;
+  match !error_queue with
+  | None -> Alcotest.fail "Expected error"
+  | Some error -> Alcotest.(check request_error) "Error" error `Bad_request
+
 let tests =
   [ "initial reader state", `Quick, test_initial_reader_state
   ; "shutdown reader closed", `Quick, test_reader_is_closed_after_eof
@@ -2808,6 +2877,8 @@ let tests =
     , `Quick
     , test_write_response_after_read_eof )
   ; "CONNECT method", `Quick, test_connect_method
+  ; "request trailers", `Quick, test_request_trailers
+  ; "request trailers, obs-fold", `Quick, test_request_trailers_obs_fold
   ]
 
 (* https://httpwg.org/specs/rfc9110.html For example, a CONNECT request (Section
