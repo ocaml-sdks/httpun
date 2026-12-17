@@ -832,7 +832,8 @@ let test_error_before_read () =
   reader_ready t;
   writer_yielded t;
   (* XXX(dpatti): This seems wrong to me. Should we be sending responses when we
-     haven't even read any bytes yet? Maybe too much of an edge case to worry. *)
+     haven't even read any bytes yet? Maybe too much of an edge case to
+     worry. *)
   Alcotest.(check bool) "Error handler was invoked" true !invoked_error_handler
 
 let test_error_left_unhandled () =
@@ -899,7 +900,7 @@ let test_blocked_write_on_chunked_encoding () =
     Body.Writer.write_string resp_body "gets partially written";
     Body.Writer.flush resp_body ignore
     (* Response body never gets closed but for the purposes of the test, that's
-       * OK. *)
+     * OK. *)
   in
   let t = create ~error_handler request_handler in
   writer_yielded t;
@@ -2504,6 +2505,53 @@ let test_connect_method () =
   Alcotest.(check bool) "Callback was called" true !upgraded;
   reader_yielded t
 
+let test_request_trailers () =
+  (* The handler answers with the request's body and trailers. *)
+  let handler reqd =
+    let request_body = Reqd.request_body reqd in
+    let data = Buffer.create 16 in
+    let rec on_read buffer ~off ~len =
+      Buffer.add_string data (Bigstringaf.substring ~off ~len buffer);
+      Body.Reader.schedule_read request_body ~on_eof ~on_read
+    and on_eof () =
+      let trailers =
+        List.map
+          (fun (name, value) -> name ^ ": " ^ value)
+          (Headers.to_list (Body.Reader.trailers request_body))
+      in
+      let body = String.concat "; " (Buffer.contents data :: trailers) in
+      Reqd.respond_with_string
+        reqd
+        (Response.create
+           `OK
+           ~headers:
+             (Headers.of_list
+                [ "content-length", string_of_int (String.length body) ]))
+        body
+    in
+    Body.Reader.schedule_read request_body ~on_eof ~on_read
+  in
+  let t = create handler in
+  let request = Request.create `POST "/" ~headers:Headers.encoding_chunked in
+  read_request t request;
+  read_string t "5\r\nhello\r\n0\r\nx-a: 1\r\nx-b: 2\r\n\r\n";
+  let body = "hello; x-a: 1; x-b: 2" in
+  write_response
+    t
+    ~body
+    (Response.create
+       `OK
+       ~headers:
+         (Headers.of_list
+            [ "content-length", string_of_int (String.length body) ]));
+  (* The next request, without trailers. *)
+  read_request t request;
+  read_string t "2\r\nok\r\n0\r\n\r\n";
+  write_response
+    t
+    ~body:"ok"
+    (Response.create `OK ~headers:(Headers.of_list [ "content-length", "2" ]))
+
 let tests =
   [ "initial reader state", `Quick, test_initial_reader_state
   ; "shutdown reader closed", `Quick, test_reader_is_closed_after_eof
@@ -2691,11 +2739,10 @@ let tests =
     , `Quick
     , test_write_response_after_read_eof )
   ; "CONNECT method", `Quick, test_connect_method
+  ; "request trailers", `Quick, test_request_trailers
   ]
 
-(*
-   https://httpwg.org/specs/rfc9110.html For example, a CONNECT request (Section
+(* https://httpwg.org/specs/rfc9110.html For example, a CONNECT request (Section
    9.3.6) or a request with the Upgrade header field (Section 7.8) can occur at
    any time, not just in the first message on a connection. todo(anmonteiro):
-   add test for this
-*)
+   add test for this *)

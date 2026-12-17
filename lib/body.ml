@@ -37,6 +37,7 @@ module Reader = struct
     ; mutable eof_has_been_called : bool
     ; mutable on_read : Bigstringaf.t -> off:int -> len:int -> unit
     ; when_ready_to_read : Optional_thunk.t
+    ; mutable trailers : Headers.t
     }
 
   let default_on_eof = Sys.opaque_identity (fun () -> ())
@@ -49,6 +50,7 @@ module Reader = struct
     ; on_eof = default_on_eof
     ; on_read = default_on_read
     ; when_ready_to_read
+    ; trailers = Headers.empty
     }
 
   let create_empty () =
@@ -58,6 +60,8 @@ module Reader = struct
 
   let is_closed t = Faraday.is_closed t.faraday
   let unsafe_faraday t = t.faraday
+  let trailers t = if t.eof_has_been_called then t.trailers else Headers.empty
+  let set_trailers t trailers = t.trailers <- trailers
   let ready_to_read t = Optional_thunk.call_if_some t.when_ready_to_read
 
   let rec do_execute_read t on_eof on_read =
