@@ -2504,6 +2504,46 @@ let test_connect_method () =
   Alcotest.(check bool) "Callback was called" true !upgraded;
   reader_yielded t
 
+let test_100_continue () =
+  let reqd_ref = ref None in
+  let t = create (fun reqd -> reqd_ref := Some reqd) in
+  let req =
+    Request.create
+      `POST
+      "/"
+      ~headers:
+        (Headers.of_list
+           [ "host", "example.com"
+           ; "expect", "100-continue"
+           ; "content-length", "5"
+           ])
+  in
+  read_request t req;
+  let reqd = Option.get !reqd_ref in
+  Reqd.respond_with_string reqd (Response.create `Continue) "";
+  write_response t (Response.create `Continue);
+  let body_buf = Buffer.create 5 in
+  let req_body = Reqd.request_body reqd in
+  let rec read_loop () =
+    Body.Reader.schedule_read
+      req_body
+      ~on_eof:(fun () ->
+        Reqd.respond_with_string
+          reqd
+          (Response.create ~headers:(Headers.encoding_fixed 5) `OK)
+          (Buffer.contents body_buf))
+      ~on_read:(fun bs ~off ~len ->
+        Buffer.add_string body_buf (Bigstringaf.substring bs ~off ~len);
+        read_loop ())
+  in
+  read_loop ();
+  read_string t "hello";
+  write_response
+    t
+    ~body:"hello"
+    (Response.create ~headers:(Headers.encoding_fixed 5) `OK);
+  reader_ready t
+
 let tests =
   [ "initial reader state", `Quick, test_initial_reader_state
   ; "shutdown reader closed", `Quick, test_reader_is_closed_after_eof
@@ -2691,6 +2731,7 @@ let tests =
     , `Quick
     , test_write_response_after_read_eof )
   ; "CONNECT method", `Quick, test_connect_method
+  ; "100 Continue followed by final response", `Quick, test_100_continue
   ]
 
 (*
