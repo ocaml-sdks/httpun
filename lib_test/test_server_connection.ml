@@ -2554,6 +2554,39 @@ let test_pipelined_parse_error_in_single_read () =
     (Response.create ~headers:(Headers.encoding_fixed 0) `Bad_request);
   writer_closed t
 
+let test_pipelined_async_parse_error_in_single_read () =
+  let saw_error = ref false in
+  let error_handler ?request:_ error start_response =
+    Alcotest.(check request_error) "Bad request" `Bad_request error;
+    saw_error := true;
+    let body = start_response (Headers.encoding_fixed 0) in
+    Body.Writer.close body
+  in
+  let response = Response.create `OK ~headers:(Headers.encoding_fixed 0) in
+  let reqd_ref = ref None in
+  let t = create ~error_handler (fun reqd -> reqd_ref := Some reqd) in
+  ignore
+    (feed_string t "GET /a HTTP/1.1\r\nHost: x\r\n\r\nGET /b NOTHTTP\r\n\r\n"
+      : int);
+  reader_yielded t;
+  let reader_woken = on_reader_unyield t ignore in
+  Reqd.respond_with_string (Option.get !reqd_ref) response "";
+  write_string
+    t
+    (response_to_string response
+    ^ response_to_string
+        (Response.create ~headers:(Headers.encoding_fixed 0) `Bad_request));
+  Alcotest.(check bool)
+    "Reader woken up after async first response completes"
+    true
+    !reader_woken;
+  Alcotest.(check bool)
+    "Error handler called for second request"
+    true
+    !saw_error;
+  reader_closed t;
+  writer_closed t
+
 let test_pipelined_bad_request_in_single_read () =
   let saw_request = ref false in
   let error_handler ?request error start_response =
@@ -2775,6 +2808,9 @@ let tests =
   ; ( "pipelined request followed by parse error in single read"
     , `Quick
     , test_pipelined_parse_error_in_single_read )
+  ; ( "pipelined async request followed by parse error in single read"
+    , `Quick
+    , test_pipelined_async_parse_error_in_single_read )
   ; ( "pipelined request followed by bad request in single read"
     , `Quick
     , test_pipelined_bad_request_in_single_read )
