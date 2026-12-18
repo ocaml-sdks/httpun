@@ -48,14 +48,14 @@ module P = struct
       true
     | _ -> false
 
-  let is_token
-    =
-    (* The commented-out ' ' and '\t' are not necessary because of the range at
-       * the top of the match. *)
-    function
-    | '\000' .. '\031'
-    | '\127' | ')' | '(' | '<' | '>' | '@' | ',' | ';' | ':' | '\\' | '"' | '/'
-    | '[' | ']' | '?' | '=' | '{' | '}' (* | ' ' | '\t' *) ->
+  (* From RFC9110§5.6.2:
+   *   tchar = "!" / "#" / "$" / "%" / "&" / "'" / "*" / "+" / "-" / "." /
+   *           "^" / "_" / "`" / "|" / "~" / DIGIT / ALPHA *)
+  let is_token = function
+    | '\000' .. '\032'
+    | '\127' .. '\255'
+    | ')' | '(' | '<' | '>' | '@' | ',' | ';' | ':' | '\\' | '"' | '/' | '['
+    | ']' | '?' | '=' | '{' | '}' ->
       false
     | _ -> true
 end
@@ -104,7 +104,7 @@ let header =
      which should look like this when serialized "... > header > :". *)
   lift2
     (fun key value -> key, value)
-    (take_till P.is_space_or_colon <* char ':' <* spaces)
+    (token <* char ':' <* spaces)
     (take_till P.is_cr <* eol >>| String.trim)
   <* commit
   <?> "header"

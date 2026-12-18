@@ -2504,6 +2504,27 @@ let test_connect_method () =
   Alcotest.(check bool) "Callback was called" true !upgraded;
   reader_yielded t
 
+let test_invalid_header_names () =
+  List.iter
+    (fun raw ->
+       let error_called = ref false in
+       let error_handler ?request:_ error start_response =
+         error_called := true;
+         Alcotest.(check bool) "bad request" true (error = `Bad_request);
+         let body = start_response Headers.empty in
+         Body.Writer.close body
+       in
+       let t = create ~error_handler (fun _ -> Alcotest.fail "should reject") in
+       let len = String.length raw in
+       let _ = read t (Bigstringaf.of_string raw ~off:0 ~len) ~off:0 ~len in
+       reader_errored t;
+       Alcotest.(check bool) ("error handler called for " ^ raw) true !error_called)
+    [ "GET / HTTP/1.1\r\nHost: example.com\r\n: val\r\n\r\n"
+    ; "GET / HTTP/1.1\r\nHost: example.com\r\nX{a}: val\r\n\r\n"
+    ; "GET / HTTP/1.1\r\nHost: example.com\r\nX-\xc3\xa9: val\r\n\r\n"
+    ; "GET / HTTP/1.1\r\nHost : example.com\r\n\r\n"
+    ]
+
 let tests =
   [ "initial reader state", `Quick, test_initial_reader_state
   ; "shutdown reader closed", `Quick, test_reader_is_closed_after_eof
@@ -2691,6 +2712,7 @@ let tests =
     , `Quick
     , test_write_response_after_read_eof )
   ; "CONNECT method", `Quick, test_connect_method
+  ; "invalid header field names rejected", `Quick, test_invalid_header_names
   ]
 
 (*
