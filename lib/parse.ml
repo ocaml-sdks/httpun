@@ -40,10 +40,6 @@ module P = struct
    * or a NUL, then fails the [eol] that follows. *)
   let is_field_line_end = function '\r' | '\n' | '\000' -> true | _ -> false
 
-  let is_field_name_end = function
-    | ' ' | '\t' | ':' | '\r' | '\n' | '\000' -> true
-    | _ -> false
-
   let is_hex = function
     | '0' .. '9' | 'a' .. 'f' | 'A' .. 'F' -> true
     | _ -> false
@@ -68,14 +64,14 @@ module P = struct
       true
     | _ -> false
 
-  let is_token
-    =
-    (* The commented-out ' ' and '\t' are not necessary because of the range at
-     * the top of the match. *)
-    function
-    | '\000' .. '\031'
-    | '\127' | ')' | '(' | '<' | '>' | '@' | ',' | ';' | ':' | '\\' | '"' | '/'
-    | '[' | ']' | '?' | '=' | '{' | '}' (* | ' ' | '\t' *) ->
+  (* From RFC9110§5.6.2:
+   *   tchar = "!" / "#" / "$" / "%" / "&" / "'" / "*" / "+" / "-" / "." /
+   *           "^" / "_" / "`" / "|" / "~" / DIGIT / ALPHA *)
+  let is_token = function
+    | '\000' .. '\032'
+    | '\127' .. '\255'
+    | ')' | '(' | '<' | '>' | '@' | ',' | ';' | ':' | '\\' | '"' | '/' | '['
+    | ']' | '?' | '=' | '{' | '}' ->
       false
     | _ -> true
 end
@@ -173,7 +169,7 @@ let header ~obs_fold =
   let field_line =
     lift2
       (fun key value -> key, value)
-      (take_till P.is_field_name_end <* char ':' <* spaces)
+      (token <* char ':' <* spaces)
       (take_till P.is_field_line_end <* eol >>| trim_ows)
     <* commit
   in
