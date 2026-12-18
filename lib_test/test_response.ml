@@ -81,7 +81,7 @@ let test_parse_obs_fold () =
     "HTTP/1.1 200 OK\r\nX-A: b\r\n \r\n\r\n";
   check
     "whitespace before the first field line"
-    ~expect:(Error "header: char ':'")
+    ~expect:(Error "header: count_while1")
     "HTTP/1.1 200 OK\r\n X-A: b\r\n\r\n"
 
 let test_parse_field_line_characters () =
