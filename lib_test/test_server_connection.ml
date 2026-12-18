@@ -2683,6 +2683,84 @@ let test_request_trailers_obs_fold () =
   | None -> Alcotest.fail "Expected error"
   | Some error -> Alcotest.(check request_error) "Error" error `Bad_request
 
+let test_write_before_read_on_parse_failure_at_eof () =
+  let saw_error = ref false in
+  let error_handler ?request:_ _error start_response =
+    saw_error := true;
+    let body = start_response (Headers.encoding_fixed 3) in
+    Body.Writer.write_string body "bad";
+    Body.Writer.close body
+  in
+  let conn = Server_connection.create ~error_handler (fun _ -> assert false) in
+  let input = Bigstringaf.of_string "B" ~off:0 ~len:1 in
+  ignore (Server_connection.read_eof conn input ~off:0 ~len:1 : int);
+  (match Server_connection.next_write_operation conn with
+  | `Yield -> ()
+  | `Close _ -> Alcotest.fail "writer closed before error_handler ran"
+  | `Write _ -> Alcotest.fail "unexpected write before error_handler");
+  (match Server_connection.next_read_operation conn with
+  | `Close -> ()
+  | _ -> Alcotest.fail "expected reader to close after parse failure");
+  Alcotest.(check bool) "Error handler called" true !saw_error;
+  match Server_connection.next_write_operation conn with
+  | `Write iovecs ->
+    Server_connection.report_write_result conn (`Ok (IOVec.lengthv iovecs))
+  | _ -> Alcotest.fail "expected 400 error response write"
+
+let test_pipelined_parse_error_in_single_read () =
+  let saw_error = ref false in
+  let error_handler ?request:_ error start_response =
+    Alcotest.(check request_error) "Bad request" `Bad_request error;
+    saw_error := true;
+    let body = start_response (Headers.encoding_fixed 0) in
+    Body.Writer.close body
+  in
+  let response = Response.create `OK ~headers:(Headers.encoding_fixed 0) in
+  let t =
+    create ~error_handler (fun reqd -> Reqd.respond_with_string reqd response "")
+  in
+  ignore
+    (feed_string t "GET /a HTTP/1.1\r\nHost: x\r\n\r\nGET /b NOTHTTP\r\n\r\n"
+      : int);
+  write_string t (response_to_string response);
+  reader_closed t;
+  Alcotest.(check bool)
+    "Error handler called for second request"
+    true
+    !saw_error;
+  write_response
+    t
+    (Response.create ~headers:(Headers.encoding_fixed 0) `Bad_request);
+  writer_closed t
+
+let test_pipelined_bad_request_in_single_read () =
+  let saw_request = ref false in
+  let error_handler ?request error start_response =
+    Alcotest.(check request_error) "Bad request" `Bad_request error;
+    saw_request := Option.is_some request;
+    let body = start_response (Headers.encoding_fixed 0) in
+    Body.Writer.close body
+  in
+  let response = Response.create `OK ~headers:(Headers.encoding_fixed 0) in
+  let t =
+    create ~error_handler (fun reqd -> Reqd.respond_with_string reqd response "")
+  in
+  ignore
+    (feed_string
+       t
+       "GET /a HTTP/1.1\r\nHost: x\r\n\r\nPOST /b HTTP/1.1\r\nHost: x\r\nContent-Length: 1\r\nContent-Length: 2\r\n\r\n"
+      : int);
+  write_string t (response_to_string response);
+  reader_closed t;
+  Alcotest.(check bool)
+    "Error handler received bad request"
+    true
+    !saw_request;
+  write_response
+    t
+    (Response.create ~headers:(Headers.encoding_fixed 0) `Bad_request);
+  writer_closed t
+
 let tests =
   [ "initial reader state", `Quick, test_initial_reader_state
   ; "shutdown reader closed", `Quick, test_reader_is_closed_after_eof
@@ -2879,6 +2957,15 @@ let tests =
   ; "CONNECT method", `Quick, test_connect_method
   ; "request trailers", `Quick, test_request_trailers
   ; "request trailers, obs-fold", `Quick, test_request_trailers_obs_fold
+  ; ( "next_write_operation before next_read_operation on parse error at EOF"
+    , `Quick
+    , test_write_before_read_on_parse_failure_at_eof )
+  ; ( "pipelined request followed by parse error in single read"
+    , `Quick
+    , test_pipelined_parse_error_in_single_read )
+  ; ( "pipelined request followed by bad request in single read"
+    , `Quick
+    , test_pipelined_bad_request_in_single_read )
   ]
 
 (* https://httpwg.org/specs/rfc9110.html For example, a CONNECT request (Section
