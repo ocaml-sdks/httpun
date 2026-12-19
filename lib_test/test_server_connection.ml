@@ -2911,6 +2911,51 @@ let test_100_continue () =
     (Response.create ~headers:(Headers.encoding_fixed 5) `OK);
   reader_ready t
 
+let test_chunked_response_trailers () =
+  let handler reqd =
+    let headers = Headers.of_list [ "transfer-encoding", "chunked" ] in
+    let body =
+      Reqd.respond_with_streaming reqd (Response.create ~headers `OK)
+    in
+    Body.Writer.write_string body "hello";
+    Body.Writer.schedule_trailers
+      body
+      (Headers.of_list [ "Grpc-Status", "0"; "Grpc-Message", "ok" ]);
+    Body.Writer.close body
+  in
+  let t = create ~error_handler handler in
+  read_request
+    t
+    (Request.create ~headers:(Headers.of_list [ "host", "example.com" ]) `GET "/");
+  write_string
+    t
+    ("HTTP/1.1 200 OK\r\n" ^ "transfer-encoding: chunked\r\n" ^ "\r\n" ^ "5\r\nhello\r\n");
+  write_string t ("0\r\n" ^ "Grpc-Status: 0\r\n" ^ "Grpc-Message: ok\r\n" ^ "\r\n");
+  writer_yielded t
+
+let test_chunked_response_trailers_empty_body () =
+  let handler reqd =
+    let headers = Headers.of_list [ "transfer-encoding", "chunked" ] in
+    let body =
+      Reqd.respond_with_streaming reqd (Response.create ~headers `OK)
+    in
+    Body.Writer.schedule_trailers body (Headers.of_list [ "X-Checksum", "abc" ]);
+    Body.Writer.close body
+  in
+  let t = create ~error_handler handler in
+  read_request
+    t
+    (Request.create ~headers:(Headers.of_list [ "host", "example.com" ]) `GET "/");
+  write_string
+    t
+    ("HTTP/1.1 200 OK\r\n"
+    ^ "transfer-encoding: chunked\r\n"
+    ^ "\r\n"
+    ^ "0\r\n"
+    ^ "X-Checksum: abc\r\n"
+    ^ "\r\n");
+  writer_yielded t
+
 let tests =
   [ "initial reader state", `Quick, test_initial_reader_state
   ; "shutdown reader closed", `Quick, test_reader_is_closed_after_eof
@@ -3122,6 +3167,10 @@ let tests =
   ; "invalid header field names rejected", `Quick, test_invalid_header_names
   ; "Host header validation", `Quick, test_host_header_validation
   ; "100 Continue followed by final response", `Quick, test_100_continue
+  ; "chunked response trailers", `Quick, test_chunked_response_trailers
+  ; ( "chunked response trailers with empty body"
+    , `Quick
+    , test_chunked_response_trailers_empty_body )
   ]
 
 (* https://httpwg.org/specs/rfc9110.html For example, a CONNECT request (Section
