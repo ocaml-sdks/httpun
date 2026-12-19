@@ -832,7 +832,8 @@ let test_error_before_read () =
   reader_ready t;
   writer_yielded t;
   (* XXX(dpatti): This seems wrong to me. Should we be sending responses when we
-     haven't even read any bytes yet? Maybe too much of an edge case to worry. *)
+     haven't even read any bytes yet? Maybe too much of an edge case to
+     worry. *)
   Alcotest.(check bool) "Error handler was invoked" true !invoked_error_handler
 
 let test_error_left_unhandled () =
@@ -899,7 +900,7 @@ let test_blocked_write_on_chunked_encoding () =
     Body.Writer.write_string resp_body "gets partially written";
     Body.Writer.flush resp_body ignore
     (* Response body never gets closed but for the purposes of the test, that's
-       * OK. *)
+     * OK. *)
   in
   let t = create ~error_handler request_handler in
   writer_yielded t;
@@ -2504,6 +2505,47 @@ let test_connect_method () =
   Alcotest.(check bool) "Callback was called" true !upgraded;
   reader_yielded t
 
+let test_chunked_response_trailers () =
+  let handler reqd =
+    let headers = Headers.of_list [ "transfer-encoding", "chunked" ] in
+    let body =
+      Reqd.respond_with_streaming reqd (Response.create ~headers `OK)
+    in
+    Body.Writer.write_string body "hello";
+    Body.Writer.schedule_trailers
+      body
+      (Headers.of_list [ "Grpc-Status", "0"; "Grpc-Message", "ok" ]);
+    Body.Writer.close body
+  in
+  let t = create ~error_handler handler in
+  read_request t (Request.create `GET "/");
+  write_string
+    t
+    ("HTTP/1.1 200 OK\r\n" ^ "transfer-encoding: chunked\r\n" ^ "\r\n" ^ "5\r\nhello\r\n");
+  write_string t ("0\r\n" ^ "Grpc-Status: 0\r\n" ^ "Grpc-Message: ok\r\n" ^ "\r\n");
+  writer_yielded t
+
+let test_chunked_response_trailers_empty_body () =
+  let handler reqd =
+    let headers = Headers.of_list [ "transfer-encoding", "chunked" ] in
+    let body =
+      Reqd.respond_with_streaming reqd (Response.create ~headers `OK)
+    in
+    Body.Writer.schedule_trailers body (Headers.of_list [ "X-Checksum", "abc" ]);
+    Body.Writer.close body
+  in
+  let t = create ~error_handler handler in
+  read_request t (Request.create `GET "/");
+  write_string
+    t
+    ("HTTP/1.1 200 OK\r\n"
+    ^ "transfer-encoding: chunked\r\n"
+    ^ "\r\n"
+    ^ "0\r\n"
+    ^ "X-Checksum: abc\r\n"
+    ^ "\r\n");
+  writer_yielded t
+
 let tests =
   [ "initial reader state", `Quick, test_initial_reader_state
   ; "shutdown reader closed", `Quick, test_reader_is_closed_after_eof
@@ -2691,11 +2733,13 @@ let tests =
     , `Quick
     , test_write_response_after_read_eof )
   ; "CONNECT method", `Quick, test_connect_method
+  ; "chunked response trailers", `Quick, test_chunked_response_trailers
+  ; ( "chunked response trailers with empty body"
+    , `Quick
+    , test_chunked_response_trailers_empty_body )
   ]
 
-(*
-   https://httpwg.org/specs/rfc9110.html For example, a CONNECT request (Section
+(* https://httpwg.org/specs/rfc9110.html For example, a CONNECT request (Section
    9.3.6) or a request with the Upgrade header field (Section 7.8) can occur at
    any time, not just in the first message on a connection. todo(anmonteiro):
-   add test for this
-*)
+   add test for this *)
