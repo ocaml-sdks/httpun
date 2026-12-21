@@ -1993,6 +1993,45 @@ let test_multiple_requests_in_single_read () =
   write_string t (response_to_string response);
   write_string t (response_to_string response)
 
+let test_stop_between_requests () =
+  let response = Response.create `OK ~headers:(Headers.encoding_fixed 0) in
+  let config = { Config.default with stop_between_requests = true } in
+  let t =
+    create ~config (fun reqd ->
+      Body.Reader.close (Reqd.request_body reqd);
+      Reqd.respond_with_string reqd response "")
+  in
+  let post headers body =
+    request_to_server_string
+      (Request.create ~headers:(Headers.of_list headers) `POST "/")
+    ^ body
+  in
+  (* Fed all that is left at each read, the parser stops at each end. *)
+  let reqs =
+    [ request_to_server_string (Request.create `GET "/")
+    ; post [ "content-length", "5" ] "hello"
+    ; post [ "transfer-encoding", "chunked" ] "5\r\nhello\r\n0\r\n\r\n"
+    ]
+  in
+  let rest = "GET / HTTP/1.1\r\nhost: " in
+  let input = String.concat "" reqs ^ rest in
+  let bs = Bigstringaf.of_string input ~off:0 ~len:(String.length input) in
+  let left =
+    List.fold_left
+      (fun off req ->
+         let len = Bigstringaf.length bs - off in
+         let n = read t bs ~off ~len in
+         Alcotest.(check int) "one request" (String.length req) n;
+         write_response t response;
+         off + n)
+      0
+      reqs
+  in
+  Alcotest.(check int)
+    "the next one is left"
+    (String.length rest)
+    (Bigstringaf.length bs - left)
+
 let test_multiple_async_requests_in_single_read () =
   let response = Response.create `OK ~headers:(Headers.encoding_fixed 0) in
   let reqs_handled = ref 0 in
@@ -3155,6 +3194,7 @@ let tests =
   ; ( "next_write_operation before next_read_operation on parse error at EOF"
     , `Quick
     , test_write_before_read_on_parse_failure_at_eof )
+  ; "a read stops between requests", `Quick, test_stop_between_requests
   ; ( "pipelined request followed by parse error in single read"
     , `Quick
     , test_pipelined_parse_error_in_single_read )
