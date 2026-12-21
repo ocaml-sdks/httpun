@@ -156,6 +156,8 @@ let shutdown_writer t =
   Writer.close t.writer;
   wakeup_writer t
 
+let pending_output_bytes t = Writer.pending_bytes t.writer
+
 let error_code t =
   if is_active t then Reqd.error_code (current_reqd_exn t) else None
 

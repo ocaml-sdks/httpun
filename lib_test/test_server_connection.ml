@@ -45,6 +45,7 @@ module Runtime : sig
   val with_server_connection : t -> (Server_connection.t -> 'a) -> 'a
   val shutdown : t -> unit
   val is_closed : t -> bool
+  val pending_output_bytes : t -> int
 end = struct
   open Server_connection
 
@@ -186,6 +187,10 @@ end = struct
 
   let report_exn t = Server_connection.report_exn t.server_connection
   let shutdown t = Server_connection.shutdown t.server_connection
+
+  let pending_output_bytes t =
+    Server_connection.pending_output_bytes t.server_connection
+
   let is_closed t = Server_connection.is_closed t.server_connection
 end
 
@@ -1990,8 +1995,14 @@ let test_multiple_requests_in_single_read () =
   in
   read_string t reqs;
 
-  write_string t (response_to_string response);
-  write_string t (response_to_string response)
+  let one = response_to_string response in
+  Alcotest.(check int)
+    "both wait"
+    (2 * String.length one)
+    (pending_output_bytes t);
+  write_string t one;
+  write_string t one;
+  Alcotest.(check int) "written" 0 (pending_output_bytes t)
 
 let test_stop_between_requests () =
   let response = Response.create `OK ~headers:(Headers.encoding_fixed 0) in

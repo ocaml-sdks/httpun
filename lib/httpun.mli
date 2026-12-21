@@ -392,6 +392,12 @@ module Server_connection : sig
       [`Close _] and {!next_write_operation} will return [`Write _] until all
       buffered output has been flushed. *)
 
+  val pending_output_bytes : t -> int
+  (** [pending_output_bytes t] is how many bytes of responses wait to be
+      written, those of the write in progress included. A client that pipelines
+      requests and reads nothing makes them pile up, unless the runtime stops
+      reading. *)
+
   val error_code : t -> error option
   (** [error_code t] returns the [error_code] that caused the connection to
       close, if one exists. *)
