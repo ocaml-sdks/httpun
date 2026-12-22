@@ -1741,6 +1741,19 @@ let test_bad_request () =
   Alcotest.(check bool) "Writer woken up" true !writer_woken_up;
   write_response t (Response.create `Bad_request)
 
+let test_bad_connect_request () =
+  (* Without a host: refused, it opens no tunnel, and the connection ends with
+     the response. *)
+  let error_handler ?request:_ error start_response =
+    Alcotest.(check request_error) "Request error" `Bad_request error;
+    start_response Headers.empty |> Body.Writer.close
+  in
+  let t = create ~error_handler (fun _reqd -> assert false) in
+  read_string t "CONNECT example.com:80 HTTP/1.1\r\n\r\n";
+  reader_closed t;
+  write_response t (Response.create `Bad_request);
+  connection_is_shutdown t
+
 let test_shutdown_hangs_request_body_read () =
   let got_eof = ref false in
   let request_handler reqd =
@@ -3113,6 +3126,7 @@ let tests =
     , test_streaming_response_before_reading_entire_body_no_error )
   ; "failed request parse", `Quick, test_failed_request_parse
   ; "bad request", `Quick, test_bad_request
+  ; "bad CONNECT request", `Quick, test_bad_connect_request
   ; ( "shutdown delivers eof to request bodies"
     , `Quick
     , test_shutdown_hangs_request_body_read )
